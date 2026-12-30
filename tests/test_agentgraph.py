@@ -165,7 +165,8 @@ def in_child(code: str, tmp_path, **env) -> str:
     from agent_breakpoint.controller import ENV_PLAN, ENV_TRIAL_DIR, Plan
 
     full = {**os.environ, ENV_PLAN: Plan().to_env(), ENV_TRIAL_DIR: str(tmp_path), **env}
-    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=full)
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=full,
+                       timeout=60)
     assert r.returncode == 0, r.stderr
     return r.stdout.strip()
 

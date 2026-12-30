@@ -83,7 +83,7 @@ def make_cell(graph: FailurePointGraph, specs: list[FaultSpec], label: str = "")
     fps = []
     first_ts = None
     for s in specs:
-        point = graph.points.get(s.boundary)
+        point = graph.point(s.boundary)
         if point is None:
             continue
         at = s.at_call or 1
@@ -91,6 +91,8 @@ def make_cell(graph: FailurePointGraph, specs: list[FaultSpec], label: str = "")
         if call is not None and (first_ts is None or call.ts < first_ts):
             first_ts = call.ts
         fps.append(point.fingerprint(upto=at))
+        if s.boundary in graph.steps:  # a step has no request of its own: anything around it may matter
+            fps += [p.fingerprint() for _, p in sorted(graph.points.items())]
     if first_ts is not None:
         for boundary, n in graph.model_calls_before(first_ts).items():
             replay[boundary] = n
@@ -102,11 +104,14 @@ def make_cell(graph: FailurePointGraph, specs: list[FaultSpec], label: str = "")
 
 
 def plan_single(graph: FailurePointGraph, reg: Registry, tier: Tier,
-                only_kinds: set[str] | None = None, keep=None) -> list[Cell]:
+                only_kinds: set[str] | None = None, keep=None, steps: bool | None = None) -> list[Cell]:
+    """``steps`` adds faults at the agent's own steps; by default the tier decides."""
     cells: list[Cell] = []
     points = graph.busiest(tier.busiest)
     # Taps registered with tap(path) have no calls; keep them when sessions allow episodes.
     points += [p for p in graph.points.values() if p.op == "dir" and p not in points]
+    if tier.steps if steps is None else steps:
+        points += graph.steps.values()
     for point in points:
         if only_kinds and point.kind not in only_kinds:
             continue

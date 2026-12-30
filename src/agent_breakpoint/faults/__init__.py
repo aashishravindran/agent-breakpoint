@@ -26,10 +26,12 @@ def builtin_packs() -> list[Pack]:
         orchestration,
         planning,
         state,
+        step,
         tools,
     )
 
-    return [m.PACK for m in (model, context, tools, dependency, state, orchestration, budget, planning)]
+    return [m.PACK for m in (model, context, tools, dependency, state, orchestration, budget, planning,
+                               step)]
 
 
 __all__ = [

@@ -26,6 +26,8 @@ FAMILY: dict[str, str] = {
     "model.server_error": "Control", "model.stream_cut": "Control",
     "state.crash_before_checkpoint": "Control", "state.lost_write": "Control",
     "state.torn_checkpoint": "Control",
+    "step.error": "Control", "step.crash_before": "Control", "step.crash_after": "Control",
+    "step.runs_twice": "Control",
     # Security
     "tool.injected_instructions": "Security", "state.memory_poisoning": "Security",
     "state.cross_tenant_bleed": "Security",

@@ -100,12 +100,10 @@ def _visiting(bound: Any, rec: Recorder, gid: str, step: str) -> Any:
         return bound
 
     def run(state: Any, config=None) -> Any:  # a nested graph or any other runnable
-        rec.visit(gid, step)
-        return bound.invoke(state, config)
+        return rec.around(gid, step, bound.invoke, state, config)
 
     async def arun(state: Any, config=None) -> Any:
-        rec.visit(gid, step)
-        return await bound.ainvoke(state, config)
+        return await rec.around(gid, step, bound.ainvoke, state, config)
 
     return cls(run, arun, name=step, trace=False, recurse=False)
 

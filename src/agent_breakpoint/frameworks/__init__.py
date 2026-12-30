@@ -23,7 +23,8 @@ from agent_breakpoint.frameworks.recorder import Recorder
 
 # "module:Class" rather than classes, so listing adapters imports none of them.
 BUILTIN = [f"agent_breakpoint.frameworks.{ref}" for ref in (
-    "langgraph:LangGraphAdapter", "openai_agents:OpenAIAgentsAdapter", "otel:OpenTelemetryAdapter")]
+    "langgraph:LangGraphAdapter", "openai_agents:OpenAIAgentsAdapter", "strands:StrandsAdapter",
+    "pydantic_ai:PydanticAIAdapter", "claude_agent_sdk:ClaudeAgentSDKAdapter", "otel:OpenTelemetryAdapter")]
 
 
 class Adapter(Protocol):

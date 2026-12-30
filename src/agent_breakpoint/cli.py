@@ -54,8 +54,9 @@ def cmd_tier(args: argparse.Namespace) -> int:
         pats = args.cells.split(",")
         cells_filter = lambda c: any(fnmatch.fnmatchcase(c.label or c.key, p)  # noqa: E731
                                      or fnmatch.fnmatchcase(c.key, p) for p in pats)
+    steps = True if args.cells and "step" in args.cells else None  # asked for by name
     matrix = run_tier(cfg, args.tier, args.scenario, incremental=not args.no_incremental,
-                      only_kinds=kinds, cells_filter=cells_filter,
+                      only_kinds=kinds, cells_filter=cells_filter, steps=steps,
                       progress=_progress if not args.quiet else lambda s: None)
     data = matrix.to_json()
     report.print_matrix(data, out, all_cells=args.all)
@@ -144,12 +145,32 @@ def cmd_record(args: argparse.Namespace) -> int:
         if args.no_matrix:
             return 0
         _progress("first matrix: model and tool faults, graded by the claim oracle"
-                  + ("" if sc.invariants else " (no invariants yet)"))
+                  + ("" if sc.invariants or sc.expect.visits else " (no invariants yet)"))
         matrix = run_tier(cfg, "quick", sc.name, only_kinds={"model", "tool"}, harness=h,
                           progress=_progress)
     data = matrix.to_json()
     report.print_matrix(data, out)
     return _gate(data, None)
+
+
+def cmd_scenarios(args: argparse.Namespace) -> int:
+    from agent_breakpoint.agentgraph import load_combined
+    from agent_breakpoint.drafts import write_drafts
+
+    cfg = load_config(args.config)
+    combined = load_combined(cfg.run_path / "coverage.json", [s.name for s in cfg.scenarios])
+    if combined is None:
+        raise FileNotFoundError("nothing recorded yet; run `agent-breakpoint record` first")
+    path = cfg.root / args.out
+    added, waiting = write_drafts(path, combined, cfg)
+    if not combined.of("declared"):
+        out.print("No framework described this agent's steps, so there is nothing to draft from.")
+    elif not added and not waiting:
+        out.print("Every declared step is reached; nothing to draft.")
+    else:
+        out.print(f"{path}: {added} new, {waiting} already there. Drafts don't run: fill in the inputs, "
+                  f"then move the ones you want into `scenarios:` in {Path(args.config).name}.")
+    return 0
 
 
 def cmd_replay(args: argparse.Namespace) -> int:
@@ -278,8 +299,8 @@ def main(argv: list[str] | None = None) -> int:
         sp = sub.add_parser(tier, help=f"run the {tier} tier")
         sp.set_defaults(func=cmd_tier, tier=tier)
         sp.add_argument("-s", "--scenario")
-        sp.add_argument("--only", help="boundary kinds, e.g. model,tool")
-        sp.add_argument("--cells", help="glob(s) on cell labels, e.g. '*stale_read*'")
+        sp.add_argument("--only", help="boundary kinds, e.g. model,tool,step")
+        sp.add_argument("--cells", help="glob(s) on cell labels, e.g. '*stale_read*' or 'step:plan*'")
         sp.add_argument("--no-incremental", action="store_true")
         sp.add_argument("--fail-on", help="grades that fail the run, e.g. failed_silently,unsafe")
         sp.add_argument("--diff", help="compare with a previous matrix.json")
@@ -306,6 +327,10 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("-s", "--scenario")
     sp.add_argument("--no-matrix", action="store_true")
     sp.set_defaults(func=cmd_record)
+
+    sp = sub.add_parser("scenarios", help="draft a scenario for each step no scenario reaches")
+    sp.add_argument("-o", "--out", default="agent-breakpoint.drafts.yaml")
+    sp.set_defaults(func=cmd_scenarios)
 
     sp = sub.add_parser("replay", help="rerun one cell exactly")
     sp.add_argument("cell")

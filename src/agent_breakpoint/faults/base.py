@@ -35,6 +35,7 @@ class BoundaryKind(str, Enum):
     STATE = "state"
     ORCHESTRATION = "orchestration"
     BUDGET = "budget"
+    STEP = "step"  # a step of the agent itself: a node, an agent, a tool, a named function
 
 
 def rng_for(seed: int, boundary: str, call_index: int) -> random.Random:
