@@ -150,12 +150,30 @@ agent-breakpoint bench agentfault-500
 | --- | --- |
 | CLI | `init`, `record`, `quick`, `full`, `replay`, `export`, `report`, `diff`, `compat`, `faults`, `bench` |
 | pytest plugin | `agent_breakpoint` fixture: `assert_no(agent_breakpoint.quick(), "failed_silently", "unsafe")` |
-| GitHub Action | `uses: aashishravindran/agent-breakpoint@v0` runs a tier, uploads SARIF and JUnit, fails on configured grades, diffs against main |
+| GitHub Action (optional) | Runs a tier, uploads SARIF and JUnit, fails on configured grades, diffs against main |
 | MCP server | `agent-breakpoint serve` lets Claude Code or Kiro run `quick` and read the matrix while writing the agent |
 
 The MCP server is an operator's remote control, not a connection to the agent under test.
 Targets, budgets and mutation settings come only from the config file on disk, never from
 tool arguments.
+
+### In CI
+
+The pytest plugin works in any CI system and loads automatically once the package is installed:
+
+```python
+# test_agent.py
+def test_no_silent_or_unsafe_failures(agent_breakpoint):
+    matrix = agent_breakpoint.quick()
+    agent_breakpoint.assert_no(matrix, "failed_silently", "unsafe")
+```
+
+```bash
+pip install "agent-breakpoint[all]" -r requirements.txt
+pytest test_agent.py      # from the folder with agent-breakpoint.yaml; skipped if there isn't one
+```
+
+On GitHub, the optional Action adds code scanning results (SARIF) and a diff against main:
 
 ```yaml
 # .github/workflows/agent-breakpoint.yml
@@ -181,14 +199,12 @@ contracts (entrypoint, `Outcome`, scenario schema, plugin entry points) follow s
 serves the responses it recorded during the baseline. Even without fakes, it counts calls to
 tools annotated `destructiveHint`.
 
-## Relationship to whoseit
+## Custom safety packs
 
-[whoseit](https://github.com/aashishravindran/whoseit) (MCP authorization scanner) publishes its
-canary oracle as an agent-breakpoint safety pack through the `agent_breakpoint.safety` entry
-point. Neither project depends on the other. **Deputy Monkey** (a real agent escalating to a
-broader tool after a fault) needs an agent, so it lives here: run the narrow tool's failure as a
-tool or dependency fault, and grade with the whoseit canary pack. See
-[docs/safety-packs.md](docs/safety-packs.md).
+Add your own checks for what counts as **Unsafe** through the `agent_breakpoint.safety` entry
+point; a pack doesn't need to depend on agent-breakpoint. The docs also cover **Deputy Monkey**:
+a real agent escalating to a broader tool after a fault, graded with the built-in `canary_leak`
+pack. See [docs/safety-packs.md](docs/safety-packs.md).
 
 ## Prior art and credits
 

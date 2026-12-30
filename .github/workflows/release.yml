@@ -5,7 +5,7 @@ name: release
 # environment: pypi). No API token is stored in the repo.
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*.*"]   # not the moving major tag (v0) the Action is used by
 
 permissions:
   contents: read
