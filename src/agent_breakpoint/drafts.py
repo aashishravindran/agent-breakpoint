@@ -27,9 +27,15 @@ def _leads_here(g: AgentGraph, step: Step) -> str:
     ways = []
     for source, target, conditional in graph.links if graph else []:
         if target == step.name and source != step.name:
-            seen = "" if source.startswith("__") else \
-                " (reached)" if (step.graph, source) in visited else " (not reached either)"
-            ways.append(f"{'one choice of' if conditional else 'always after'} {source}{seen}")
+            if source.startswith("__"):
+                seen = ""
+            elif (step.graph, source) not in visited:
+                seen = " (not reached either)"
+            elif conditional:
+                seen = " (reached)"
+            else:  # nothing chose another way, so the run ended or is waiting to be resumed
+                seen = " (reached, but the run stopped or paused before this step)"
+            ways.append(f"{'one choice of' if conditional else 'next after'} {source}{seen}")
     return "; ".join(ways)
 
 

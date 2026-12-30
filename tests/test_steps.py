@@ -108,6 +108,18 @@ def test_cells_match_what_a_step_allows(tmp_path):
     assert plan_single(graph, registry(), Tier()) == []  # off unless the tier or the caller asks
 
 
+def test_a_draft_says_when_the_run_paused_before_the_step():
+    from agent_breakpoint.agentgraph import DECLARED, AgentGraph, DeclaredGraph, Step
+    from agent_breakpoint.drafts import _leads_here
+
+    links = [["ask", "save", False], ["other", "save", False]]
+    g = AgentGraph([Step("g", "ask", DECLARED, 1), Step("g", "other", DECLARED), Step("g", "save", DECLARED)],
+                   [DeclaredGraph("g", "App", "FW", links)])
+    assert _leads_here(g, g.steps[2]) == (
+        "next after ask (reached, but the run stopped or paused before this step); "
+        "next after other (not reached either)")
+
+
 def test_expect_visits(tmp_path):
     child(NAMED + "plan(1)", tmp_path / "t")
     g = build_agent_graph(read_trace(tmp_path / "t"))
