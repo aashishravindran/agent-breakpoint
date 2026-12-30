@@ -9,6 +9,9 @@ These are built in. Each loads only if the app imports the framework.
 | --- | --- | --- |
 | LangGraph 0.2, 1.x | Nodes and routes of every compiled graph. Not the functional API | Checkpointers, stores |
 | OpenAI Agents SDK 0.14+ | Every agent constructed, its function tools and handoffs. Not hosted tools, realtime or voice | Sessions |
+| Strands 1.14+ | Every agent and its tools; `Graph` and `Swarm` nodes and edges | File, S3 and custom session repositories. Not `SnapshotSessionManager` (warns) |
+| Pydantic AI 1.0+ | Every agent and its function tools. An unnamed agent held only in a local variable is listed once it runs. Not `pydantic_graph` | None: apps keep the history, so `tap()` it |
+| Claude Agent SDK 0.1.22+ | The subagents and in-process tools given in `ClaudeAgentOptions`. Built-in tools and subagents are observed | `session_store` |
 | Anything that emits OpenTelemetry GenAI spans | Agents and tools that ran ("observed": no total) | None |
 
 ## Writing one
