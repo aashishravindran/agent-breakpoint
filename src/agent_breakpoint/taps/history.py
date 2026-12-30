@@ -32,4 +32,20 @@ def fault_write(s: OpScope, messages: list[Any]) -> list[Any]:
     if s.first(LoseWrite):
         return []
     torn = s.first(TearWrite)
+    if torn and len(messages) == 1:
+        return [_tear(messages[0], torn.fraction)]
     return messages[: int(len(messages) * torn.fraction)] if torn else messages
+
+
+def _tear(message: Any, fraction: float) -> Any:
+    """A message cut off part way through its content."""
+    if not isinstance(message, dict):
+        return message
+    content = message.get("content")
+    if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict):
+        text = content[0].get("text")
+        if isinstance(text, str):
+            return {**message, "content": [{**content[0], "text": text[: int(len(text) * fraction)]}]}
+    if isinstance(content, (str, list)):
+        return {**message, "content": content[: int(len(content) * fraction)]}
+    return message

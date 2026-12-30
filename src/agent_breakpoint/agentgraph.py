@@ -51,10 +51,14 @@ class AgentGraph:
 
     def label(self, step: Step) -> str:
         """The step's name, qualified by its graph only when another graph has the same one."""
+        if any(g.id == step.graph and g.name == step.name for g in self.graphs):
+            return step.name  # an agent, in the graph named after it
         twins = {s.graph for s in self.steps if s.name == step.name and s.source == step.source}
         if len(twins) < 2:
             return step.name
         names = {g.id: g.name for g in self.graphs}
+        if step.name in names.values():  # one is an agent, which goes by its plain name
+            twins -= {i for i, n in names.items() if n == step.name}
         name = names.get(step.graph, step.graph)
         same = [g for g in twins if names.get(g) == name]
         return f"{name}[{step.graph}].{step.name}" if len(same) > 1 else f"{name}.{step.name}"

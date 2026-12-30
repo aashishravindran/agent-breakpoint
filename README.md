@@ -137,17 +137,16 @@ recorded. How much it can say depends on where the graph comes from:
 
 | Source | Applies to | Total known? |
 | --- | --- | --- |
-| Declared | LangGraph 0.2 and 1.x, including nested graphs; OpenAI Agents SDK: agents, handoffs and function tools | Yes: can gate CI |
+| Declared | LangGraph 0.2 and 1.x, including nested graphs; OpenAI Agents SDK, Strands, Pydantic AI and Claude Agent SDK: agents, tools and handoffs | Yes: can gate CI |
 | Named with `tap(fn, name="step:plan")` | Any Python code | Only the steps you named |
 | Observed: tools offered but never called, plus agents and tools in OpenTelemetry traces | Any agent | No: warns, never fails |
 
-LangGraph's functional API (`@entrypoint`) isn't mapped yet. Other frameworks can be added with a
-small adapter: see [docs/frameworks.md](docs/frameworks.md).
+What each adapter covers, and how to add a framework, is in [docs/frameworks.md](docs/frameworks.md).
 
 ## State taps
 
-LangGraph checkpointers and stores, and OpenAI Agents SDK sessions, are tapped automatically,
-wherever the app uses them. Use
+LangGraph checkpointers and stores, and the session stores of the OpenAI Agents SDK, Strands and
+Claude Agent SDK, are tapped automatically, wherever the app uses them. Use
 `tap()` for other state, or to give a checkpointer its own name.
 
 State faults surface later, a step, a resume or a session after they happen, so taps get their
@@ -239,7 +238,7 @@ Each rung is useful on its own:
 2. `record`: one normal run becomes a scenario, with a map of the steps it reached. You get a first matrix of model and MCP faults,
    graded by the claim oracle, plus invariants suggested from the end-state diff.
 3. Your own invariants: these turn on the state oracle.
-4. `tap()`: this turns on state faults outside LangGraph, where they're already on.
+4. `tap()`: this turns on state faults for storage no adapter taps already.
 5. Safety packs and the CI gate.
 
 It is a dev dependency only. The only import in agent code is the optional `tap()`. Stable
