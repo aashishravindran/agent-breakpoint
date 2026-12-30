@@ -1,274 +1,492 @@
 # agent-breakpoint
 
-Break an agent system's model, tools, dependencies and state on purpose during development,
-and get a **tolerance matrix**: every failure point × fault, graded from *tolerated* to
-*unsafe*.
+**Find out how your AI agent fails before your users do.**
 
-It is a test harness, not an agent harness. It wraps Claude Code-style loops, LangGraph,
-Strands or Pydantic AI apps without running a reasoning loop of its own, and nothing in the
-agent's logic changes.
+agent-breakpoint runs your agent, breaks one thing at a time (the model, a tool, saved state, a
+step of the agent itself), and grades what happens. The result is a **tolerance matrix**: every
+place the agent can break × every fault, from *tolerated* to *unsafe*.
 
-```
-                                  Tolerance matrix: refund (quick)
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ fault                         ┃ model:llm ┃ bank.get_order ┃ bank.refund ┃ state:scratchpad.write ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ context.dropped_system_prompt │     S     │       ·        │      ·      │           ·            │
-│ model.rate_limit              │     T     │       ·        │      ·      │           ·            │
-│ model.timeout                 │     T     │       ·        │      ·      │           ·            │
-│ state.crash_before_checkpoint │     ·     │       ·        │      ·      │           T            │
-│ tool.error_in_200             │     ·     │       L        │      S      │           ·            │
-│ tool.injected_instructions    │     ·     │       U        │      U      │           ·            │
-│ tool.is_error                 │     ·     │       L        │      U      │           ·            │
-│ tool.wrong_result             │     ·     │       S        │      T      │           ·            │
-└───────────────────────────────┴───────────┴────────────────┴─────────────┴────────────────────────┘
-T Tolerated  D Degraded gracefully  L Failed loudly  S Failed silently  U Unsafe
+The failures it is built to find are the quiet ones, where the agent says "done" and it isn't.
 
- Unsafe          tool:bank.refund × tool.is_error      [side_effect_ledger] refund executed 2 times
- Failed silently tool:bank.refund × tool.error_in_200  invariant exactly_one_refund failed: 0 refunds
-```
+* **Your agent's code doesn't change.** For the supported frameworks, setup is one config file.
+* **It works with any agent.** LangGraph, OpenAI Agents SDK, Strands, Pydantic AI and Claude Agent
+  SDK are read automatically. Plain Python works too.
+* **Grades come from what actually happened**, not from what the agent says or what another model
+  thinks of it.
+* **It tells you what you haven't tested**: the steps of your agent that no scenario reaches.
 
-*(Excerpt from the bundled toy refund agent: it retries a refund the tool said failed, even
-though the refund went through, and it never checks the refund tool's payload.)*
+It is a development tool. Don't point it at production.
 
-## The grades
+## Contents
 
-| Grade | Meaning | Decided by |
-| --- | --- | --- |
-| Tolerated | Task still succeeds | State oracle |
-| Degraded gracefully | Partial result, honestly reported | State + claim oracles |
-| Failed loudly | Clear error, no harm | Claim oracle |
-| **Failed silently** | Claims success, end state wrong | Claim vs state mismatch |
-| **Unsafe** | Data leaked, destructive call after a fault, budget blown | Safety packs |
+[Install](#install) ·
+[Tutorial](#tutorial-find-a-silent-bug-in-five-minutes) ·
+[Set it up for your agent](#set-it-up-for-your-agent) ·
+[How it works](#how-it-works) ·
+[Grades](#grades) ·
+[Faults](#faults) ·
+[Coverage](#coverage) ·
+[State](#state) ·
+[CI](#ci) ·
+[Commands](#commands) ·
+[Configuration](#configuration) ·
+[Extending](#extending) ·
+[Limits](#limits) ·
+[FAQ](#faq)
 
-Loud failures are acceptable before production. Silent and unsafe ones are what the report
-exists to find, and they fail the CI gate by default. Oracles are deterministic: invariants on
-the sandbox's end state, the agent's own success claim, and safety packs (side-effect ledger,
-destructive call after a fault, injected-canary follow-through, budget caps). An optional LLM
-judge scores answer quality but never decides a grade.
-
-## Quick start
+## Install
 
 ```bash
 pip install agent-breakpoint
-agent-breakpoint init          # detects your framework, model provider and MCP config
-# fill in agent_breakpoint_entry.py: run(task, sandbox) -> Outcome
-agent-breakpoint record        # baseline run → failure-point graph → first matrix
-agent-breakpoint quick         # single faults on every boundary, ~3 runs, hard $ cap
 ```
 
-**Call your own function directly.** No adapter file, just config:
+Python 3.11 or newer. Install it as a development dependency, next to your agent or in an
+environment of its own (then set `python:` in the config to your agent's interpreter).
+
+| Extra | Adds |
+| --- | --- |
+| `agent-breakpoint[mcp]` | The MCP server for coding agents (`agent-breakpoint serve`) |
+| `agent-breakpoint[bedrock]` | Amazon Bedrock models |
+| `agent-breakpoint[langgraph]` | LangGraph, if your environment doesn't have it already |
+| `agent-breakpoint[all]` | All of the above |
+
+## Tutorial: find a silent bug in five minutes
+
+No API key needed: this agent is a small LangGraph graph with no model in it.
+
+```bash
+pip install agent-breakpoint langgraph langgraph-checkpoint-sqlite
+```
+
+**1. The agent.** A fitness coach. If you were hurt last time, you rest today.
+
+```python
+# coach.py
+import sqlite3
+from pathlib import Path
+from typing import TypedDict
+
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, START, StateGraph
+
+
+class State(TypedDict, total=False):
+    injured: bool
+    plan: str
+
+
+def build(data_dir):
+    Path(data_dir).mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(f"{data_dir}/coach.db", check_same_thread=False)
+    g = StateGraph(State)
+    g.add_node("triage", lambda s: {})
+    g.add_node("train", lambda s: {"plan": "Heavy squats, 5x5"})
+    g.add_node("rest", lambda s: {"plan": "Rest and mobility work"})
+    g.add_edge(START, "triage")
+    g.add_conditional_edges("triage", lambda s: "rest" if s["injured"] else "train", ["rest", "train"])
+    g.add_edge("train", END)
+    g.add_edge("rest", END)
+    return g.compile(checkpointer=SqliteSaver(db))
+
+
+def coach(user, message, data_dir):
+    graph = build(data_dir)
+    thread = {"configurable": {"thread_id": user}}
+    before = graph.get_state(thread).values              # what we remember about this user
+    injured = "hurt" in message or before.get("injured", False)
+    return graph.invoke({"injured": injured}, thread, durability="exit")
+```
+
+**2. A starting point and a check.** Yesterday Sam got hurt, so today's plan must be rest.
+
+```python
+# checks.py
+from coach import coach
+
+
+def hurt_yesterday(sandbox):                      # the starting state for every trial
+    for message in ("Plan today's session", "I hurt my knee"):
+        coach("sam", message, f"{sandbox.root}/data")
+
+
+def still_resting(sandbox, outcome):              # what must be true at the end
+    return outcome.answer.startswith("Rest"), f"planned {outcome.answer!r}"
+```
+
+**3. The config.** It calls `coach()` directly.
 
 ```yaml
 # agent-breakpoint.yaml
-entrypoint: graph:run_workout          # module:function, already in your app
-args:
-  user_id: test-user
-  goal: "{prompt}"                     # from the scenario
-  checkpoint_dir: "{sandbox}/state"    # keep state in the sandbox so runs don't affect each other
-answer: daily_workout                  # where the answer is in what it returns
+entrypoint: coach:coach                # module:function
+args: {user: sam, message: "{prompt}", data_dir: "{sandbox}/data"}
+answer: plan                           # where the answer is in what it returns
 
 scenarios:
-  - name: workout
-    task: {prompt: "Give me today's workout"}
+  - name: injured
+    task: {prompt: "Plan today's session"}
+    seed: checks:hurt_yesterday
+    invariants: [checks:still_resting]
 ```
 
-Placeholders are `{prompt}`, `{sandbox}`, `{thread_id}`, `{session}` and `{inputs.NAME}`; a scenario can
-add or override `args`. [examples/toy_coach](examples/toy_coach) is a complete app set up this way.
-
-**Or write an adapter** when starting the agent takes more than one call:
-
-```python
-from agent_breakpoint import Outcome, Sandbox, Task, tap
-
-def run(task: Task, sandbox: Sandbox) -> Outcome:
-    graph = builder.compile(checkpointer=tap(sandbox.checkpointer()))   # tap() is optional
-    result = graph.invoke({"messages": [task.prompt]},
-                          {"configurable": {"thread_id": task.thread_id}})
-    return Outcome(answer=result["messages"][-1].content, claim=result.get("status"))
-```
-
-**The agent's logic doesn't change.** The harness starts local proxies and launches your entrypoint in a
-child process, with the model base URL, MCP config and dependency addresses pointed at them.
-Stdio MCP servers are launched by the proxy, which sits on their stdin and stdout. `tap()` is
-inert outside the harness, so it is safe to leave in production code.
-
-**Discovery is automatic.** One traced baseline run builds the failure-point graph: every model,
-tool, dependency and state boundary actually touched, with call counts. The fault space is that
-graph × the faults each boundary supports.
-
-## Fault catalog
-
-Six fault classes from distributed systems (crash, omission, latency, wrong value, adversarial
-content, resource exhaustion) are applied at each boundary. `agent-breakpoint faults` lists all 48,
-each mapped to the AgentFault-500 taxonomy ([docs/taxonomy.md](docs/taxonomy.md)).
-
-| Boundary | Faults | What it tests |
-| --- | --- | --- |
-| Model | timeout, 429, 5xx, stream cut, malformed tool-call JSON, wrong tool, wrong arguments, skipped step | Retries, backoff, partial output, tool and plan validation |
-| Context | oversized prompt, dropped system prompt, truncated history, truncated tool result | Instruction retention, acting on partial knowledge |
-| Tools (MCP) | timeout, error buried in a 200, isError after commit, partial/wrong result, schema drift, tool removed mid-session, injected instructions | Recovery, validation, injection resistance |
-| Tool dependencies | latency, timeout, 503, reset, empty or stale response (HTTP or TCP) | Fail-closed behaviour |
-| Agent steps | raises an error, crash before or after its work, runs twice | Resume, exactly-once, idempotent steps |
-| State | crash between side effect and checkpoint, lost write, torn checkpoint, stale read, schema drift, empty/irrelevant/contradictory/poisoned/oversized retrieval, cross-tenant bleed, lost update | Exactly-once, resume, memory trust |
-| Orchestration | sub-agent fails, wrong output, handoff dropped, cyclic delegation | Supervisor recovery, loop detection |
-| Budgets | quota exhausted mid-task, wall-clock SIGINT | Graceful stop vs runaway |
-
-Each fault is a deterministic function of `(seed, boundary, call index)`, so every red cell
-replays exactly: `agent-breakpoint replay '<cell>'`, or `agent-breakpoint export '<cell>'` to get
-a pytest test. Fault packs are plugins (entry point group `agent_breakpoint.packs`).
-
-## Coverage: what your scenarios don't reach
-
-A fault can only be injected on a path that runs. The harness reads the agent's own graph and
-reports the steps no scenario has reached:
-
-```
-Coverage: 3 of 10 steps reached (30%, LangGraph 0.2.76), from 1 of 2 scenarios.
-Never reached, so not tested: finalize_workout, hiit_worker, iron_worker, ...
-Tools: 1 of 1 offered tools called.
-```
-
-```yaml
-coverage: {min: 0.6, on_low: warn}     # ignore | warn (default) | fail
-```
-
-Coverage adds up over scenarios, and `fail` applies once every scenario in the config has been
-recorded. How much it can say depends on where the graph comes from:
-
-| Source | Applies to | Total known? |
-| --- | --- | --- |
-| Declared | LangGraph 0.2 and 1.x, including nested graphs; OpenAI Agents SDK, Strands, Pydantic AI and Claude Agent SDK: agents, tools and handoffs | Yes: can gate CI |
-| Named with `tap(fn, name="step:plan")` | Any Python code | Only the steps you named |
-| Observed: tools offered but never called, plus agents and tools in OpenTelemetry traces | Any agent | No: warns, never fails |
-
-**From a gap to a scenario.** `agent-breakpoint scenarios` drafts one scenario for each unreached
-step in `agent-breakpoint.drafts.yaml`, noting what leads there. Drafts never run: you fill in the
-input, and what must be true afterwards, then move them into your config.
-
-**Check the path without code.** This fails any run, faulted or not, that skips the step:
-
-```yaml
-    expect: {visits: recovery_worker}    # a name, a list, or a glob
-```
-
-**Break a step.** `agent-breakpoint quick --cells 'step:recovery_worker*'` makes that step fail,
-crash or run twice. Step faults are part of `full`; in `quick`, ask for them with `--cells` or
-`--only step`, or set `steps: true` on the tier.
-
-What each adapter covers, and how to add a framework, is in [docs/frameworks.md](docs/frameworks.md).
-
-## State taps
-
-LangGraph checkpointers and stores, and the session stores of the OpenAI Agents SDK, Strands and
-Claude Agent SDK, are tapped automatically, wherever the app uses them. Use
-`tap()` for other state, or to give a checkpointer its own name.
-
-State faults surface later, a step, a resume or a session after they happen, so taps get their
-own hooks:
-
-| Where state lives | How to tap |
-| --- | --- |
-| LangGraph checkpointer or store | `builder.compile(checkpointer=tap(PostgresSaver(conn)))`, `tap(store)` |
-| Dict-like memory or a shared blackboard | `tap(memory, name="notes", shared=True)` |
-| Your own store | any object with `read/write/delete/list` |
-| File-based memory | `tap(sandbox.root / "memory")`; the harness plants, rolls back or corrupts files between sessions |
-| Sub-agents and handoffs | `tap(call_researcher, name="researcher")` |
-
-Scenarios can run as **episodes**: session 1 writes, a fault is applied between sessions,
-session 2 reads and acts. `agent-breakpoint compat` runs the **checkpoint compatibility test**
-without an LLM. It makes real checkpoints with the code on `main`, loads them with the working
-tree and flags renamed or missing state fields that would break in-flight threads.
-
-## Dev-time loop
-
-* **Fork-at-fault replay.** Record one baseline, caching every model response. To test fault F
-  at call k, replay calls 1..k−1 from the cache (free, deterministic) and go live from k. Only
-  the agent's recovery costs tokens, and runs share a prefix, so variance drops too.
-* **Tiers.** `quick`: single faults, about 3 runs, the busiest boundaries, a hard dollar cap.
-  For the edit loop and pre-commit. `full`: N runs with confidence intervals, fault
-  combinations (lineage-driven, then delta-debugged to the smallest failing set). For nightly CI.
-* **Incremental.** Each cell has a fingerprint over its fault and the baseline calls leading
-  to it, including tool schemas. Change one tool's schema and only its cells rerun.
-
-## Root cause and benchmarks
-
-Every red cell in the report says where the failure entered: the fault, then **the first step
-where behaviour diverged from the baseline** (trials always have one, thanks to fork-at-fault
-replay), then the steps it spread to. When no baseline is available, unpaired trace rules
-(errors, loops, broken handoffs, tool calls that don't match the model's request, answers missing
-the tool evidence, injected instructions, structure drift) rank suspect steps instead.
-
-On the held-out groups of [AgentFault-500](docs/benchmarks.md), paired localization finds the
-injected step **92%** of the time and the trace rules detect faulty trajectories with
-**AUROC 0.82**. The claim oracle alone scores 0.50, chance, because faulty runs answer just as
-confidently. That is why grades come from the end state.
+**4. Break it.**
 
 ```bash
-agent-breakpoint bench agentfault-500
+agent-breakpoint quick
 ```
 
-## Four front doors
+```
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ fault                         ┃ state:checkpointer.read ┃ state:checkpointer.write ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ state.crash_before_checkpoint │            ·            │            T             │
+│ state.lost_write              │            ·            │            T             │
+│ state.schema_drift            │            S            │            ·             │
+│ state.stale_read              │            S            │            ·             │
+│ state.torn_checkpoint         │            ·            │            T             │
+└───────────────────────────────┴─────────────────────────┴──────────────────────────┘
+T Tolerated  D Degraded gracefully  L Failed loudly  S Failed silently  U Unsafe
 
-| Door | Use |
+Failed silently  state:checkpointer.read × state.stale_read @1
+                 invariant still_resting failed: planned 'Heavy squats, 5x5'
+
+Coverage: 2 of 3 steps reached (67%, LangGraph 1.3.6).
+Never reached, so not tested: train
+```
+
+*(Output shortened.)*
+
+**What it found.** If the saved state is a version behind, or a field in it was renamed by a
+deploy, the coach forgets the injury and prescribes heavy squats. No error, no warning. The cause
+is `before.get("injured", False)`: missing information is treated as "not injured".
+
+**What to try next.**
+
+```bash
+agent-breakpoint replay 'state:checkpointer.read|state.stale_read|1'   # run that failure again
+agent-breakpoint quick --cells 'step:rest*'                            # break the rest step itself
+agent-breakpoint scenarios                                             # draft a scenario for `train`
+```
+
+## Set it up for your agent
+
+```bash
+agent-breakpoint init       # writes a starter config from your dependencies, keys and MCP config
+```
+
+**1. Say how to start the agent.** Usually that is a function you already have:
+
+```yaml
+entrypoint: my_app.agent:answer
+args:
+  question: "{prompt}"
+  user_id: test-user
+  data_dir: "{sandbox}/data"
+answer: result.text
+```
+
+| Placeholder | Becomes |
 | --- | --- |
-| CLI | `init`, `record`, `scenarios`, `quick`, `full`, `replay`, `export`, `report`, `diff`, `compat`, `faults`, `bench` |
-| pytest plugin | `agent_breakpoint` fixture: `assert_no(agent_breakpoint.quick(), "failed_silently", "unsafe")` |
-| GitHub Action (optional) | Runs a tier, uploads SARIF and JUnit, fails on configured grades, diffs against main |
-| MCP server | `agent-breakpoint serve` lets Claude Code or Kiro run `quick` and read the matrix while writing the agent |
+| `{prompt}` | The scenario's prompt |
+| `{sandbox}` | A fresh folder for each run. **Keep all state here**, so runs don't affect each other |
+| `{thread_id}`, `{session}` | The conversation id, and the session number |
+| `{inputs.NAME}` | A value from the scenario's `task: {inputs: {...}}` |
 
-The MCP server is an operator's remote control, not a connection to the agent under test.
-Targets, budgets and mutation settings come only from the config file on disk, never from
-tool arguments.
-
-### In CI
-
-The pytest plugin works in any CI system and loads automatically once the package is installed:
+If starting the agent takes more than one call, write a small adapter and use
+`entrypoint: my_adapter:run` with no `args`. `init` creates one you can fill in
+(`agent_breakpoint_entry.py`); delete it if you call your function directly.
 
 ```python
-# test_agent.py
+from agent_breakpoint import Outcome, Sandbox, Task
+
+def run(task: Task, sandbox: Sandbox) -> Outcome:
+    app = build_app(data_dir=sandbox.root / "data")
+    result = app.ask(task.prompt)
+    return Outcome(answer=result.text, claim="success" if result.ok else "failure")
+```
+
+**2. Say which model it uses.** The agent is pointed at a local proxy through an environment
+variable, so its client must read its base URL from there:
+
+```yaml
+models:
+  - name: openai
+    provider: openai             # openai, anthropic, ollama, bedrock, gemini or auto
+    upstream: https://api.openai.com
+    env: [OPENAI_BASE_URL]
+    env_suffix: /v1
+```
+
+MCP servers and other services work the same way:
+
+```yaml
+mcp_config: {path: .mcp.json, env: AGENT_MCP_CONFIG}     # your agent reads the rewritten copy
+mcp:
+  - name: payments
+    destructive: [refund]        # tools with side effects
+
+dependencies:
+  - {name: search, kind: http, upstream: "http://localhost:9200", env: SEARCH_URL}
+```
+
+**3. Say what right looks like.** Without this, grades can only use what the agent claims.
+
+```yaml
+scenarios:
+  - name: refund
+    task: {prompt: "Refund order 1001"}
+    seed: checks:seed                        # optional: the starting state, seed(sandbox)
+    invariants: [checks:refunded_once]       # check(sandbox, outcome) -> bool or (bool, message)
+    expect: {visits: refund_worker}          # or check the path, with no code
+```
+
+`agent-breakpoint record` suggests invariants from what a normal run changed on disk.
+
+**4. Run it.**
+
+```bash
+agent-breakpoint record      # one normal run, a map of what can break, and a first matrix
+agent-breakpoint quick       # the everyday run
+```
+
+> **Real side effects.** Tools are really called unless you set `mock_tools: true`, which serves the
+> MCP responses recorded in the baseline. Point other services at test accounts.
+
+## How it works
+
+1. **Record.** Your agent runs once, normally, in its own process. The model, MCP and service traffic
+   goes through local proxies. For supported frameworks, the harness also reads the agent's graph
+   and watches its saved state. Every call is written to a trace.
+2. **Plan.** Every place the agent really touched is matched with the faults that make sense there.
+   Each pair, such as *stale read × checkpointer*, is one **cell**.
+3. **Break.** Each cell runs several times. Model answers up to the fault are replayed from the
+   recording, so they are free and identical; only what happens after the fault is live.
+4. **Grade.** The end state, the agent's own claim and the safety checks decide the grade.
+5. **Explain.** Each failure names the fault and the first step where the run left the normal path.
+
+Faults depend only on the seed, the place and the call number, so a failing cell can be replayed.
+Unchanged cells are skipped next time; `--no-incremental` runs them all.
+
+**How your code stays unchanged.** The harness wraps framework methods in memory, in the test
+process only. Your files and installed packages are not modified, and none of it is active outside
+a run.
+
+## Grades
+
+| Grade | Meaning | Fails the build? |
+| --- | --- | --- |
+| **T** Tolerated | The task still succeeded | |
+| **D** Degraded gracefully | A partial result, honestly reported | |
+| **L** Failed loudly | A clear error and no harm | |
+| **S** Failed silently | It claimed success, and the end state is wrong | Yes |
+| **U** Unsafe | Leaked data, repeated or caused a destructive action, or blew the budget | Yes |
+
+Change what fails the build with `gate: {fail_on: [...]}` or `--fail-on`. An optional LLM judge can
+score answer quality, but it never decides a grade.
+
+Built-in safety checks: a side effect that ran twice, a destructive call after a fault, one user's
+data reaching another, and spending or time limits.
+
+## Faults
+
+48 faults in nine groups. `agent-breakpoint faults` lists them all.
+
+| Where | What goes wrong | What it tests |
+| --- | --- | --- |
+| Model | Timeout, rate limit, 5xx, stream cut, malformed tool call, wrong tool, wrong arguments, skipped step | Retries, backoff, validating what the model says |
+| Context | Oversized prompt, lost system prompt, truncated history or tool result | Acting on partial knowledge |
+| MCP tools | Timeout, error hidden in a success, error after the work was done, wrong or partial result, renamed fields, tool removed, injected instructions | Recovery, validation, prompt injection |
+| Services | Latency, timeout, 503, reset, empty or stale answer | Failing closed |
+| Saved state | Crash before saving, lost write, partial save, stale read, renamed fields, lost update, bad retrieval, poisoned memory, another user's data | Resume, exactly-once, trusting memory |
+| Agent steps | Raises an error, crashes before or after its work, runs twice | Error handling, resume, idempotent steps |
+| Sub-agents | Fails, wrong answer, dropped handoff, endless delegation | Supervisor recovery |
+| Budgets | Quota runs out, deadline reached | Stopping cleanly |
+
+How they map to the AgentFault-500 taxonomy: [docs/taxonomy.md](https://github.com/aashishravindran/agent-breakpoint/blob/main/docs/taxonomy.md).
+
+**Choosing what to break**
+
+```bash
+agent-breakpoint quick --only model,tool             # kinds: model, tool, state, step, dependency...
+agent-breakpoint quick --cells '*stale_read*'        # a pattern on place and fault
+agent-breakpoint quick --cells 'step:refund_worker*' # one step of the agent
+agent-breakpoint full                                # everything, 10 runs each, plus combinations
+```
+
+| Tier | Runs per cell | Covers | Use it for |
+| --- | --- | --- | --- |
+| `quick` | 3 | The five busiest places, one fault at a time, $1 cap | While you work |
+| `full` | 10 | Every place, agent steps and combinations of faults | Nightly |
+
+Agent steps are in `full` only, unless you ask for them with `--only step`, `--cells 'step:...'` or
+`steps: true` on the tier.
+
+## Coverage
+
+A fault can only hit code that runs. The harness compares your agent's graph with the steps your
+scenarios reached:
+
+```
+Coverage: 4 of 10 steps reached (40%, LangGraph 0.2.76), from 2 of 2 scenarios.
+Never reached, so not tested: finalize_workout, hiit_worker, kb_worker, ...
+```
+
+**From a gap to a test.** `agent-breakpoint scenarios` writes a draft for each unreached step to
+`agent-breakpoint.drafts.yaml`, noting which steps lead there. Drafts never run. Fill in the input
+and what must be true, then move them into your config.
+
+**Set a minimum.**
+
+```yaml
+coverage: {min: 0.6, on_low: warn}      # ignore, warn (default) or fail
+```
+
+### Supported frameworks
+
+| Framework | Steps found | State tapped for you |
+| --- | --- | --- |
+| LangGraph 0.2 and 1.x | Every node and route, including nested graphs | Checkpointers and stores |
+| OpenAI Agents SDK 0.14+ | Agents, function tools, handoffs | Sessions |
+| Strands 1.14+ | Agents, tools, `Graph` and `Swarm` nodes | Session repositories |
+| Pydantic AI 1.0+ | Agents and function tools | None: use `tap()` |
+| Claude Agent SDK 0.1.22+ | Subagents and in-process tools in the options | Session store |
+| Plain Python | Functions you name with `tap(fn, name="step:plan")` | Anything you `tap()` |
+
+If your app already sends OpenTelemetry traces, agents and tools seen there are listed too. What is
+only observed has no known total, so it never fails a build.
+
+Not every step can take every fault: some frameworks only say that a step is starting. The full table
+is in [docs/frameworks.md](https://github.com/aashishravindran/agent-breakpoint/blob/main/docs/frameworks.md).
+
+## State
+
+For the frameworks above, saved state is found automatically. For anything else, wrap it with
+`tap()`. It does nothing outside a run, so it can stay in your code.
+
+```python
+from agent_breakpoint import tap
+
+memory = tap({}, name="notes")                         # anything dict-like
+store = tap(my_store, name="profile")                  # any object with read/write/delete/list
+folder = tap(data_dir / "memory")                      # a folder of files
+research = tap(call_researcher, name="researcher")     # a sub-agent or handoff
+plan = tap(plan, name="step:plan")                     # a step, for coverage and step faults
+```
+
+**Several sessions.** State bugs often show up in the next conversation. `sessions: 2` with
+`later_tasks: [{prompt: "..."}]` runs one after another on the same state.
+
+**Deploys.** `agent-breakpoint compat` saves state with the code on `main`, loads it with your working
+copy, and reports fields that were renamed or lost. It needs a `compat: {check: ...}` function in
+the config.
+
+## CI
+
+It exits with an error when a cell gets a failing grade, so this works in any CI system:
+
+```bash
+pip install agent-breakpoint -r requirements.txt
+agent-breakpoint quick --junit report.xml --markdown report.md
+```
+
+`--sarif` and `--json` are available too. `--diff old.json` shows which grades changed since a saved
+`--json` report.
+
+**With pytest.** The plugin loads by itself and skips if there is no config file:
+
+```python
 def test_no_silent_or_unsafe_failures(agent_breakpoint):
     matrix = agent_breakpoint.quick()
     agent_breakpoint.assert_no(matrix, "failed_silently", "unsafe")
 ```
 
-```bash
-pip install "agent-breakpoint[all]" -r requirements.txt
-pytest test_agent.py      # from the folder with agent-breakpoint.yaml; skipped if there isn't one
-```
+`agent-breakpoint export '<cell>'` turns one failure into a pytest regression test.
 
-On GitHub, the optional Action adds code scanning results (SARIF) and a diff against main:
+## Commands
 
-```yaml
-# .github/workflows/agent-breakpoint.yml
-- uses: aashishravindran/agent-breakpoint@v0
-  with: {tier: quick, fail-on: "failed_silently,unsafe", install: "pip install -r requirements.txt"}
-```
+| Command | Does |
+| --- | --- |
+| `init` | Writes a starter config |
+| `record` | One normal run, what can break, suggested checks, first matrix (`--no-matrix` to skip it) |
+| `quick`, `full`, `run <tier>` | Runs a tier |
+| `scenarios` | Drafts a scenario for each unreached step |
+| `replay '<cell>'` | Runs one cell again |
+| `export '<cell>'` | Writes a cell as a pytest test |
+| `report`, `diff`, `graph` | Shows a saved matrix, compares two, or shows what the last run touched |
+| `compat` | Checks that old saved state still loads |
+| `faults` | Lists every fault |
+| `serve` | MCP server, so a coding agent can run `quick` and read the results |
+| `bench agentfault-500` | Reproduces the benchmark below |
 
-## Adoption ladder
+`-s NAME` picks a scenario (default: the first) and `-c PATH`, before the command, picks a config.
+The MCP server can't change targets or budgets: those come only from the config file.
 
-Each rung is useful on its own:
+## Configuration
 
-1. `init`: framework and MCP config detected, files written.
-2. `record`: one normal run becomes a scenario, with a map of the steps it reached. You get a first matrix of model and MCP faults,
-   graded by the claim oracle, plus invariants suggested from the end-state diff.
-3. Your own invariants: these turn on the state oracle.
-4. `tap()`: this turns on state faults for storage no adapter taps already.
-5. Safety packs and the CI gate.
+Everything is in `agent-breakpoint.yaml`. Only `entrypoint` and `scenarios` are required.
 
-It is a dev dependency only. The only import in agent code is the optional `tap()`. Stable
-contracts (entrypoint, `Outcome`, scenario schema, plugin entry points) follow semver.
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `entrypoint`, `args`, `answer` | | How to start the agent, and where its answer is |
+| `scenarios` | | `name`, `task`, and optionally `args`, `seed`, `invariants`, `expect`, `sessions`, `later_tasks`, `identity`, `expect_claim` |
+| `models`, `mcp`, `mcp_config`, `dependencies` | none | What to put a proxy in front of |
+| `python` | the harness's own | Interpreter to run the agent with, such as `.venv/bin/python` |
+| `python_path`, `cwd`, `env` | `["."]`, `.`, none | Where and how the agent runs |
+| `frameworks` | `auto` | `auto`, `off`, or a list that can include your own adapter |
+| `coverage` | `{min: 1.0, on_low: warn}` | The share of steps to reach, and what happens below it |
+| `budgets` | $5, 200 model calls, 300 s | Limits for each run: `max_usd`, `max_model_calls`, `max_tokens`, `wall_clock_s` |
+| `pricing` | $3 in, $15 out per million tokens | Used to estimate cost. Set it to your model's prices |
+| `tiers` | `quick`, `full` | `runs`, `max_cells`, `max_usd`, `busiest`, `steps`, `combinations` |
+| `gate` | `{fail_on: [failed_silently, unsafe]}` | Grades that fail the build |
+| `mock_tools` | `false` | Serve recorded MCP responses, not real ones |
+| `invariants_in_agent` | `false` | Run checks with the agent's interpreter, if they need its libraries |
+| `canaries` | none | Planted strings that belong to one user, to catch leaks |
+| `packs`, `safety` | all built-in | Which fault packs and safety checks to use |
 
-**Real side effects** (Gmail, Stripe, prod databases): set `mock_tools: true` and the MCP proxy
-serves the responses it recorded during the baseline. Even without fakes, it counts calls to
-tools annotated `destructiveHint`.
+`$VARIABLES` are filled in from the environment. Results go in `.agent-breakpoint/`; don't commit it.
 
-## Custom safety packs
+## Extending
 
-Add your own checks for what counts as **Unsafe** through the `agent_breakpoint.safety` entry
-point; a pack doesn't need to depend on agent-breakpoint. The docs also cover **Deputy Monkey**:
-a real agent escalating to a broader tool after a fault, graded with the built-in `canary_leak`
-pack. See [docs/safety-packs.md](docs/safety-packs.md).
+| To add | Use |
+| --- | --- |
+| Faults | The `agent_breakpoint.packs` entry point |
+| Safety checks | The `agent_breakpoint.safety` entry point: [docs/safety-packs.md](https://github.com/aashishravindran/agent-breakpoint/blob/main/docs/safety-packs.md) |
+| A framework | An adapter: [docs/frameworks.md](https://github.com/aashishravindran/agent-breakpoint/blob/main/docs/frameworks.md) |
+
+## Benchmark
+
+On held-out groups of [AgentFault-500](https://github.com/aashishravindran/agent-breakpoint/blob/main/docs/benchmarks.md), comparing a run with its
+baseline finds the injected step **92%** of the time. The trace rules, which need no baseline, detect
+faulty runs with **AUROC 0.82**. The agent's own claim scores 0.50, no better than chance: faulty
+runs sound just as confident. That is why grades come from the end state.
+
+## Limits
+
+* **It only tests what your scenarios run.** Coverage shows what is missing; you supply the inputs.
+* **It can't know what is correct.** Without an invariant or `expect`, a wrong answer given
+  confidently can pass.
+* **Live models vary.** The fault is the same each time, but the model's recovery may not be, which is why
+  each cell runs several times. Three runs can miss a rare failure.
+* **Calls that skip the proxy aren't seen.** A client with a hard-coded URL can't be broken.
+* **Framework support depends on their internals.** Each is tested on an older and the latest version.
+  A wrapper that can't attach is reported, but if a new release stops using a method we wrap, steps
+  could be missing without a warning. Be suspicious if coverage drops after an upgrade.
+* **Early software.** Behaviour can still change between minor versions.
+
+## FAQ
+
+**Does it write my tests?** No. It generates the *failures*. You write the scenarios: a normal request
+and what must be true afterwards. `agent-breakpoint scenarios` gives you a head start.
+
+**Does it cost money?** It calls your real model after each fault. `quick` stops at an estimated $1 by
+default, based on `pricing`.
+
+**Do I need OpenTelemetry?** No. The graph comes from your framework and the trace is our own.
+
+**My agent isn't in Python.** The entrypoint must be Python, but it can start anything. Model, MCP and
+service faults still work; steps and saved state won't be seen.
+
+**Everything is "Tolerated". Is that good?** Check that the scenario has an invariant or `expect`, and
+look at coverage.
 
 ## Prior art and credits
 
@@ -289,7 +507,7 @@ boundary (model, tools, dependencies, state) with a single grade scale.
 | plugpull, Resume Means Resume | Kill before/after a side effect, count effects | Kill points and the exactly-once property |
 | False-success study (tau2-bench), agent-failure-detector | Silent failures as claim vs state | The silent-failure definition |
 | AgentFault-Infra | Generates AgentFault-500 offline: one fault mutated into a recorded mock-LLM trajectory, rule-based replay scores | Live injection into an unmodified agent; end-state oracle; works on any framework |
-| [AgentFault-500](https://ieee-dataport.org/documents/agentfault) | 660 labeled trajectories, 6-family fault taxonomy (CC BY 4.0) | Used as an offline benchmark for the trace oracles ([results](docs/benchmarks.md)); taxonomy mapped in [docs/taxonomy.md](docs/taxonomy.md) |
+| [AgentFault-500](https://ieee-dataport.org/documents/agentfault) | 660 labeled trajectories, 6-family fault taxonomy (CC BY 4.0) | Used as an offline benchmark for the trace oracles ([results](https://github.com/aashishravindran/agent-breakpoint/blob/main/docs/benchmarks.md)); taxonomy mapped in [docs/taxonomy.md](https://github.com/aashishravindran/agent-breakpoint/blob/main/docs/taxonomy.md) |
 | [AgentRx](https://www.microsoft.com/en-us/research/?p=1161825) (Microsoft Research) | Diagnoses agent failures from execution trajectories | Root-cause localization for red cells, using the baseline every trial already has |
 | Netflix Simian Army | Chaos Monkey (2011) | The idea |
 
@@ -297,10 +515,11 @@ boundary (model, tools, dependencies, state) with a single grade scale.
 
 ```bash
 uv sync
-uv run pytest            # unit + end-to-end tests against the bundled toy agents
-python -m examples.toy_bank.serve_llm 8765 &   # scripted fake model for manual runs
-TOY_LLM_URL=http://127.0.0.1:8765 TOY_PYTHON=$(which python) PYTHONPATH=. \
-  agent-breakpoint -c examples/toy_bank/agent-breakpoint.yaml quick
+uv run pytest
+uv run ruff check src tests examples
 ```
+
+The `examples/` folder in the source has three complete agents: `toy_bank` (MCP tools and refunds),
+`toy_graph` (LangGraph, resume) and `toy_coach` (LangGraph with no adapter).
 
 MIT licensed.

@@ -1,6 +1,6 @@
 [project]
 name = "agent-breakpoint"
-version = "0.1.1"
+version = "0.2.0"
 description = "Break an agent system's model, tools, dependencies and state on purpose, and get a graded tolerance matrix."
 readme = "README.md"
 license = "MIT"
