@@ -13,7 +13,11 @@ from tests.test_agentgraph import counts, in_child
 
 
 def needs(module: str):
-    return pytest.mark.skipif(importlib.util.find_spec(module) is None, reason=f"{module} not installed")
+    try:
+        found = importlib.util.find_spec(module) is not None
+    except ModuleNotFoundError:  # the package it would be in is missing too
+        found = False
+    return pytest.mark.skipif(not found, reason=f"{module} not installed")
 
 
 def run_app(code: str, tmp_path, *faults: FaultSpec, frameworks="auto") -> str:
