@@ -1,8 +1,8 @@
 """Safety packs: data leaked, destructive call after a fault, budget blown.
 
 A pack is any class with ``name`` and ``check(trial, baseline) -> list[Finding]``, registered
-under the ``agent_breakpoint.safety`` entry point group. whoseit (the MCP authorization
-scanner) publishes its canary oracle this way, with no dependency in either direction.
+under the ``agent_breakpoint.safety`` entry point group. A pack doesn't need to depend on
+agent-breakpoint.
 """
 
 from __future__ import annotations

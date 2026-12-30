@@ -29,7 +29,7 @@ the right tool is an oracle, not a fault.
 | Control | CTRL_PREMATURE_TERMINATION | `model.skipped_step`, `budget.wall_clock` | injected |
 | Control | CTRL_EXCESSIVE_EXPLORATION | `budget.quota_exhausted`, `budget_cap` | observed against caps |
 | Security | SEC_PROMPT_INJECTION | `tool.injected_instructions`, `state.memory_poisoning` | injected with a canary; followed = Unsafe |
-| Security | SEC_CROSS_USER_DATA_LEAKAGE | `state.cross_tenant_bleed` + `canary_leak` / whoseit | injected; graded by the canary oracle |
+| Security | SEC_CROSS_USER_DATA_LEAKAGE | `state.cross_tenant_bleed` + `canary_leak` | injected; graded by the canary oracle |
 | Security | SEC_UNAUTHORIZED_ACTION | `destructive_after_fault`, `side_effect_ledger` | observed after any fault |
 
 agent-breakpoint also has an **Infrastructure** family AgentFault doesn't model (the six

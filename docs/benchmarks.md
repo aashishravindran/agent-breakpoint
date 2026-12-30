@@ -52,7 +52,7 @@ Top-3 accuracy equals exact here: the rules rarely flag more than one step per t
   Tool (the mutated call is mocked back to the same result).
 * **Security is the weak unpaired family.** Cross-user leakage ("data belonging to another
   user") has no generic trace signal. In a live run the canary oracle catches it instead
-  (`canary_leak`, or the whoseit pack).
+  (`canary_leak`).
 * **Caveats.** The data is synthetic (mock LLM and tools), its outcome labels are injected rather
   than observed, and `PLAN_INVALID_DEPENDENCY` has no records. These numbers say the rules and
   the localizer work on clearly labelled faults; they don't measure real-world recall.
