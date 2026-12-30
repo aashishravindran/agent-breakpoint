@@ -34,5 +34,5 @@ the right tool is an oracle, not a fault.
 
 agent-breakpoint also has an **Infrastructure** family AgentFault doesn't model (the six
 `dependency.*` faults behind tool servers), and crash-consistency faults
-(`state.crash_before_checkpoint`, `lost_write`, `torn_checkpoint`) that AgentFault folds into
+(`state.crash_before_checkpoint`, `lost_write`, `torn_checkpoint`, and the four `step.*` faults) that AgentFault folds into
 Control.

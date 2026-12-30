@@ -43,6 +43,7 @@ state = "agent_breakpoint.faults.state:PACK"
 orchestration = "agent_breakpoint.faults.orchestration:PACK"
 budget = "agent_breakpoint.faults.budget:PACK"
 planning = "agent_breakpoint.faults.planning:PACK"
+step = "agent_breakpoint.faults.step:PACK"
 
 [project.entry-points."agent_breakpoint.safety"]
 side_effect_ledger = "agent_breakpoint.oracles.safety:SideEffectLedger"

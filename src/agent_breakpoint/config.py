@@ -72,6 +72,17 @@ class Canary(_Model):
     owner: str
 
 
+class Expect(_Model):
+    """Checks on the path the agent took, without writing code."""
+
+    visits: list[str] = Field(default_factory=list)  # steps that must run; globs allowed
+
+    @field_validator("visits", mode="before")
+    @classmethod
+    def _one(cls, v: Any) -> Any:
+        return [v] if isinstance(v, str) else v
+
+
 class Scenario(_Model):
     name: str
     identity: str | None = None  # acting identity, for canary-leak checks
@@ -79,6 +90,7 @@ class Scenario(_Model):
     args: dict[str, Any] | None = None  # added to, or overriding, the config's ``args``
     seed: str | None = None  # "module:function(sandbox)"
     invariants: list[str] = Field(default_factory=list)  # "module:function(sandbox, outcome)"
+    expect: Expect = Field(default_factory=Expect)
     sessions: int = 1
     # Episode scenarios: tasks for sessions 2..n (session 1 is ``task``).
     later_tasks: list[dict[str, Any]] = Field(default_factory=list)
@@ -102,6 +114,7 @@ class Tier(_Model):
     max_cells: int = 40
     max_usd: float | None = None
     busiest: int | None = 5  # only the N busiest boundaries; None = all
+    steps: bool = False  # also break the agent's own steps (nodes, agents, tools, named steps)
     combinations: bool = False
     max_combination_size: int = 2
     max_combinations: int = 30
@@ -148,7 +161,8 @@ class Config(_Model):
     tiers: dict[str, Tier] = Field(
         default_factory=lambda: {
             "quick": Tier(runs=3, max_cells=40, max_usd=1.0, busiest=5),
-            "full": Tier(runs=10, max_cells=400, busiest=None, combinations=True),
+            "full": Tier(runs=10, max_cells=400, busiest=None, combinations=True,
+                         steps=True),
         }
     )
     gate: Gate = Field(default_factory=Gate)

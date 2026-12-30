@@ -12,6 +12,7 @@ Coverage adds up over scenarios: each ``record``, ``quick`` or ``full`` run save
 
 from __future__ import annotations
 
+import fnmatch
 import json
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
@@ -113,8 +114,8 @@ def build_agent_graph(events: Iterable[Event]) -> AgentGraph:
             traced[key] = traced.get(key, 0) + 1
         elif e.op == "named" and e.kind == "graph":
             step(d["graph"], d["step"], NAMED)
-        elif e.kind == "step":
-            step(d["graph"], d["step"], NAMED).visits += 1  # already there, with its real source
+        elif e.kind == "step":  # already there, with its real source
+            step(d["graph"], d["step"], NAMED).visits += e.status != "error"  # stopped by a fault: no visit
         elif e.op == "tools/list":
             for tool in d.get("tools", []):
                 served.setdefault((e.boundary.split(":", 1)[1], tool), 0)
@@ -139,6 +140,22 @@ def build_agent_graph(events: Iterable[Event]) -> AgentGraph:
             step("tools", name, OBSERVED).visits = calls
     g.steps = list(steps.values())
     return g
+
+
+def check_visits(g: AgentGraph, patterns: Iterable[str]) -> list[dict[str, Any]]:
+    """``expect: {visits: ...}``: one pass or fail per step name or glob."""
+    results = []
+    for want in patterns:
+        found = [s for s in g.steps if fnmatch.fnmatchcase(s.name, want)
+                 or fnmatch.fnmatchcase(g.label(s), want)]
+        if any(s.visits for s in found):
+            message = "visited"
+        elif found:
+            message = "never visited; visited " + (", ".join(g.label(s) for s in g.steps if s.visits) or "none")
+        else:
+            message = "no such step; this agent has " + (", ".join(g.label(s) for s in g.steps) or "none")
+        results.append({"name": f"visits {want}", "ok": any(s.visits for s in found), "message": message})
+    return results
 
 
 # --- coverage over scenarios ---------------------------------------------------------------------
@@ -179,17 +196,24 @@ def merge(newest: AgentGraph, older: Iterable[AgentGraph]) -> AgentGraph:
     return out
 
 
+def _saved(path: Path, scenarios: list[str]) -> dict[str, Any]:
+    try:
+        return {k: v for k, v in json.loads(path.read_text()).items() if k in scenarios}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def load_combined(path: Path, scenarios: list[str]) -> AgentGraph | None:
+    """The map over all recorded scenarios, or None if nothing has been recorded."""
+    graphs = [AgentGraph.from_json(v) for v in reversed(_saved(path, scenarios).values())]
+    return merge(graphs[0], graphs[1:]) if graphs else None
+
+
 def save_and_combine(path: Path, scenario: str, graph: AgentGraph, scenarios: list[str]
                      ) -> tuple[AgentGraph, list[str]]:
     """Store this scenario's map; return the map over all recorded scenarios, and their names."""
-    saved: dict[str, Any] = {}
-    if path.exists():
-        try:
-            saved = json.loads(path.read_text())
-        except ValueError:
-            saved = {}
+    saved = _saved(path, scenarios)
     saved.pop(scenario, None)
-    saved = {k: v for k, v in saved.items() if k in scenarios}
     older = [AgentGraph.from_json(v) for v in reversed(saved.values())]  # most recent first
     saved[scenario] = graph.to_json()
     path.write_text(json.dumps(saved, indent=1))

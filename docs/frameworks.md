@@ -29,7 +29,7 @@ class MyAdapter:
                 original(agent, *args, **kwargs)
                 gid = rec.declare(agent.name, steps=["plan", "act"],
                                   links=[("plan", "act", False)])      # (from, to, conditional)
-                agent.plan = rec.visiting(agent.plan, gid, "plan")    # reports each call
+                agent.plan = rec.visiting(agent.plan, gid, "plan")    # reports and can break each call
             module.Agent.__init__ = __init__
         return {"my_framework.agent": on_agent}
 ```
@@ -42,6 +42,22 @@ frameworks: [auto, "my_package.adapter:MyAdapter"]    # "off" disables all adapt
 
 or register it under the `agent_breakpoint.frameworks` entry point group. Either way it must be
 importable in the **agent's** environment, because that is where it runs.
+
+## What can be broken
+
+`rec.visiting(fn, gid, step)` puts the step's whole call in the harness's hands, so all four step
+faults apply. If the framework only tells you that a step is starting, call `rec.visit(gid, step)`:
+the step can then fail or crash before its work, but not after it, and can't run twice. If it has
+already started, pass `stoppable=False` and it is only counted. The planner uses exactly this.
+
+| Framework | All four step faults | Fail or crash before only | Only counted |
+| --- | --- | --- | --- |
+| LangGraph | Nodes | | |
+| OpenAI Agents SDK | `@function_tool` tools | Agents, other local tools | |
+| Strands | Tools, `Graph` and `Swarm` nodes | Agents | |
+| Pydantic AI | Function tools | Agents | |
+| Claude Agent SDK | In-process tools | | Subagents |
+| None | `tap(fn, name="step:...")` | | |
 
 ## Rules
 

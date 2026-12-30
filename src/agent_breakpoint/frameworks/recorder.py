@@ -18,6 +18,8 @@ class Recorder:
         self.distribution = distribution
         self._attached = False
         self._declared: set[str] = set()
+        # Steps whose own function reports each run -> the graph that is calling it now.
+        self.wrapped: dict[str, str] = {}
 
     def _emit(self, op: str, detail: dict[str, Any], boundary: str = "", kind: str = "graph",
               index: int = 0) -> None:
@@ -61,29 +63,40 @@ class Recorder:
         """Something that ran but that nothing declared. ``group`` is ``agents`` or ``tools``."""
         self._emit("observed", {"group": group, "step": step})
 
-    def visit(self, graph: str, step: str) -> None:
-        """A step started. Recorded on entry, so a step that crashes still counts as reached."""
+    def _enter(self, graph: str, step: str, tags: tuple[str, ...]) -> Any:
+        """Record that a step started (on entry, so one that crashes still counts as reached)."""
         from agent_breakpoint.taps import agent_controller
 
         ctl = agent_controller()
-        if ctl is not None:
-            boundary = f"step:{step}"
-            self._emit("enter", {"graph": graph, "step": step}, boundary, "step",
-                       ctl.next_call(boundary))
+        if ctl is None:
+            return None
+        from agent_breakpoint.taps.steps import StepRun
+
+        return StepRun(ctl, graph, step, tags)
+
+    def visit(self, graph: str, step: str, stoppable: bool = True) -> None:
+        """A step is starting. With ``stoppable``, this may raise or kill the process, so call it
+        where the framework would let a failing step fail; otherwise it only takes note."""
+        run = self._enter(graph, step, ("can_stop",) if stoppable else ())
+        if run is not None:
+            run.before()
+
+    def around(self, graph: str, step: str, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """``fn(*args, **kwargs)`` as one run of ``step``. All step faults can be applied to it."""
+        run = self._enter(graph, step, ("can_stop", "can_wrap"))
+        return fn(*args, **kwargs) if run is None else run.call(fn, args, kwargs)
 
     def visiting(self, fn: Callable[..., Any], graph: str, step: str) -> Callable[..., Any]:
-        """``fn``, reporting a visit to ``step`` each time it is called."""
+        """``fn``, with each call going through ``around``."""
         if inspect.iscoroutinefunction(fn):
             @functools.wraps(fn)
             async def arun(*args: Any, **kwargs: Any) -> Any:
-                self.visit(graph, step)
-                return await fn(*args, **kwargs)
+                return await self.around(graph, step, fn, *args, **kwargs)
             return arun
 
         @functools.wraps(fn)
         def run(*args: Any, **kwargs: Any) -> Any:
-            self.visit(graph, step)
-            return fn(*args, **kwargs)
+            return self.around(graph, step, fn, *args, **kwargs)
         return run
 
 

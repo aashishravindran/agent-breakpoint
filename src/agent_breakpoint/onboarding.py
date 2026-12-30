@@ -15,7 +15,8 @@ from typing import Any
 FRAMEWORKS = {
     "langgraph": "LangGraph", "strands": "Strands Agents", "claude_agent_sdk": "Claude Agent SDK",
     "claude-agent-sdk": "Claude Agent SDK", "pydantic_ai": "Pydantic AI", "pydantic-ai": "Pydantic AI",
-    "openai": "OpenAI SDK", "anthropic": "Anthropic SDK", "langchain": "LangChain",
+    "openai-agents": "OpenAI Agents SDK", "openai": "OpenAI SDK", "anthropic": "Anthropic SDK",
+    "langchain": "LangChain",
     "google-generativeai": "Gemini SDK", "ollama": "Ollama", "mcp": "MCP SDK",
 }
 
