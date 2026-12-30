@@ -3,7 +3,13 @@
 The core knows only steps, links and boundaries, and never imports an agent framework. An adapter
 tells it what a framework already knows: which steps exist, when one runs, and where state is saved.
 
-LangGraph (0.2 and 1.x) is built in. It loads only if the app imports LangGraph.
+These are built in. Each loads only if the app imports the framework.
+
+| Framework | Steps | State |
+| --- | --- | --- |
+| LangGraph 0.2, 1.x | Nodes and routes of every compiled graph. Not the functional API | Checkpointers, stores |
+| OpenAI Agents SDK 0.14+ | Every agent constructed, its function tools and handoffs. Not hosted tools, realtime or voice | Sessions |
+| Anything that emits OpenTelemetry GenAI spans | Agents and tools that ran ("observed": no total) | None |
 
 ## Writing one
 

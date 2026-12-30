@@ -42,16 +42,24 @@ class Recorder:
         """Something this version doesn't support; shown as a warning in every report."""
         self._emit("problem", {"framework": self.framework, "message": message})
 
-    def declare(self, name: str, steps: Iterable[str], links: Iterable[tuple[str, str, bool]]) -> str:
+    def declare(self, name: str, steps: Iterable[str], links: Iterable[tuple[str, str, bool]],
+                tools: Iterable[str] = (), grows: bool = False) -> str:
         """Report a graph; returns its id. Building the same graph again reports nothing new.
-        ``links`` are (from, to, conditional)."""
+        ``links`` are (from, to, conditional); ``tools`` are the steps the model calls as tools.
+        With ``grows``, graphs of the same name are one graph, whose steps may be added later."""
         nodes, edges = sorted(set(steps)), sorted(set(links))
-        gid = stable_hash([self.framework, name, nodes, edges])[:8]
-        if gid not in self._declared:
-            self._declared.add(gid)
+        content = stable_hash([self.framework, name, nodes, edges])[:8]
+        gid = stable_hash([self.framework, name])[:8] if grows else content
+        if content not in self._declared:
+            self._declared.add(content)
             self._emit("declare", {"framework": self.framework, "graph": gid, "name": name,
-                                   "steps": nodes, "links": [list(e) for e in edges]})
+                                   "steps": nodes, "links": [list(e) for e in edges],
+                                   "tools": sorted(set(tools))})
         return gid
+
+    def observed(self, group: str, step: str) -> None:
+        """Something that ran but that nothing declared. ``group`` is ``agents`` or ``tools``."""
+        self._emit("observed", {"group": group, "step": step})
 
     def visit(self, graph: str, step: str) -> None:
         """A step started. Recorded on entry, so a step that crashes still counts as reached."""

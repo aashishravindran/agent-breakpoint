@@ -22,7 +22,8 @@ from agent_breakpoint.frameworks.imports import after_import
 from agent_breakpoint.frameworks.recorder import Recorder
 
 # "module:Class" rather than classes, so listing adapters imports none of them.
-BUILTIN = ["agent_breakpoint.frameworks.langgraph:LangGraphAdapter"]
+BUILTIN = [f"agent_breakpoint.frameworks.{ref}" for ref in (
+    "langgraph:LangGraphAdapter", "openai_agents:OpenAIAgentsAdapter", "otel:OpenTelemetryAdapter")]
 
 
 class Adapter(Protocol):

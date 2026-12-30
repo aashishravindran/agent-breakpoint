@@ -25,7 +25,7 @@ DECLARED, NAMED, OBSERVED = "declared", "named", "observed"
 
 @dataclass
 class Step:
-    graph: str  # id of the graph it belongs to; "tools" for observed tools
+    graph: str  # id of the graph it belongs to; "tools" or "agents" when observed
     name: str
     source: str
     visits: int = 0
@@ -81,6 +81,8 @@ def build_agent_graph(events: Iterable[Event]) -> AgentGraph:
     steps: dict[tuple[str, str], Step] = {}
     offered: dict[str, int] = {}  # tool name -> calls
     served: dict[tuple[str, str], int] = {}  # (MCP server, tool) -> calls
+    own_tools: set[str] = set()  # tools that are declared steps
+    traced: dict[tuple[str, str], int] = {}  # seen in OpenTelemetry spans: (group, name) -> times
 
     def step(graph: str, name: str, source: str) -> Step:
         return steps.setdefault((graph, name), Step(graph, name, source))
@@ -94,10 +96,17 @@ def build_agent_graph(events: Iterable[Event]) -> AgentGraph:
             if msg not in g.problems:
                 g.problems.append(msg)
         elif e.op == "declare" and e.kind == "graph":
-            if all(x.id != d["graph"] for x in g.graphs):  # a restarted process declares it again
-                g.graphs.append(DeclaredGraph(d["graph"], d["name"], d["framework"], d["links"]))
+            same = next((x for x in g.graphs if x.id == d["graph"]), None)
+            if same is None:
+                g.graphs.append(DeclaredGraph(d["graph"], d["name"], d["framework"], list(d["links"])))
+            else:  # it grew, or a restarted process declared it again
+                same.links += [link for link in d["links"] if link not in same.links]
+            own_tools.update(d.get("tools", []))
             for name in d["steps"]:
                 step(d["graph"], name, DECLARED)
+        elif e.op == "observed" and e.kind == "graph":
+            key = (d["group"], d["step"])
+            traced[key] = traced.get(key, 0) + 1
         elif e.op == "named" and e.kind == "graph":
             step(d["graph"], d["step"], NAMED)
         elif e.kind == "step":
@@ -116,8 +125,13 @@ def build_agent_graph(events: Iterable[Event]) -> AgentGraph:
 
     for (server, tool), calls in served.items():
         step("tools", f"{server}.{tool}", OBSERVED).visits = calls
+    for (group, name), times in traced.items():
+        if group == "tools":  # the same call may also be in the model traffic
+            offered[name] = max(times, offered.get(name, 0))
+        elif not any(s.name == name for s in steps.values()):
+            step(group, name, OBSERVED).visits = times
     for name, calls in offered.items():
-        if not any(_same_tool(name, server, tool) for server, tool in served):
+        if name not in own_tools and not any(_same_tool(name, server, tool) for server, tool in served):
             step("tools", name, OBSERVED).visits = calls
     g.steps = list(steps.values())
     return g
@@ -182,14 +196,16 @@ def coverage(combined: AgentGraph, here: AgentGraph, recorded: list[str], scenar
              minimum: float, on_low: str) -> dict[str, Any]:
     """The coverage section of a report. ``low`` drives the warning, ``failed`` the gate."""
     declared = combined.of(DECLARED)
-    tools = combined.of(OBSERVED)
+    tools = [s for s in combined.of(OBSERVED) if s.graph == "tools"]
+    sources = {g.framework for g in combined.graphs}
     reached = [s for s in declared if s.visits]
     share = len(reached) / len(declared) if declared else None
     low = share is not None and share < minimum
     complete = len(recorded) == len(scenarios)
     return {
         "basis": DECLARED if declared else OBSERVED,
-        "frameworks": combined.frameworks,
+        "frameworks": {n: v for n, v in combined.frameworks.items() if n in sources},
+        "agents_seen": [s.name for s in combined.of(OBSERVED) if s.graph == "agents"],
         "steps": len(declared), "reached": len(reached), "share": share,
         "reached_here": sum(1 for s in here.of(DECLARED) if s.visits),
         "never_reached": [combined.label(s) for s in declared if not s.visits],

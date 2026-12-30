@@ -143,6 +143,8 @@ def coverage_lines(matrix: dict[str, Any]) -> list[tuple[str, str]]:
     else:
         out.append(("info", "Coverage: observed only. No framework described this agent's steps, so "
                             "paths the run didn't take can't be listed."))
+        if c.get("agents_seen"):
+            out.append(("info", "Agents seen in traces: " + ", ".join(c["agents_seen"])))
     if c["named_never_reached"]:
         out.append(("warn", "Named steps never reached: " + ", ".join(c["named_never_reached"])))
     if c["tools"]:
