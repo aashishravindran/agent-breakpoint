@@ -62,7 +62,7 @@ jobs:
           - name: pydantic-ai latest
             packages: --upgrade pydantic-ai-slim
           - name: claude-agent-sdk fixed
-            packages: claude-agent-sdk==0.1.20 mcp<2
+            packages: claude-agent-sdk==0.1.22 mcp<2
           - name: claude-agent-sdk latest
             packages: --upgrade claude-agent-sdk
           - name: no framework
