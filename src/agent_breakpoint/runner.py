@@ -52,7 +52,7 @@ from agent_breakpoint.proxy.server import BackgroundServer
 from agent_breakpoint.taps import fs as fs_tap
 from agent_breakpoint.trace import Event, read_trace
 
-SRC_ROOT = str(Path(agent_breakpoint.__file__).resolve().parent.parent)
+PACKAGE_DIR = Path(agent_breakpoint.__file__).resolve().parent
 
 
 @dataclass
@@ -201,11 +201,27 @@ class Harness:
                 except (ProcessLookupError, PermissionError):
                     self._child.send_signal(sig)
 
+    def _package_path(self) -> str:
+        """A directory holding only ``agent_breakpoint``, for the agent's PYTHONPATH.
+
+        The package's own parent may be a whole site-packages, whose libraries would shadow the
+        agent's versions when it runs in a different environment.
+        """
+        root = (self.run_dir / "pythonpath").resolve()
+        link = root / PACKAGE_DIR.name
+        if not link.exists():
+            root.mkdir(parents=True, exist_ok=True)
+            try:
+                link.symlink_to(PACKAGE_DIR, target_is_directory=True)
+            except OSError:  # Windows without symlink rights
+                shutil.copytree(PACKAGE_DIR, link, ignore=shutil.ignore_patterns("__pycache__"))
+        return str(root)
+
     def _child_env(self, trial_dir: Path, sandbox: Sandbox, plan: Plan, session: int,
                    restart: bool, scenario: Scenario) -> dict[str, str]:
         env = dict(os.environ)
         env.update(self.base_env)
-        pp = [str((self.cfg.root / p).resolve()) for p in self.cfg.python_path] + [SRC_ROOT]
+        pp = [str((self.cfg.root / p).resolve()) for p in self.cfg.python_path] + [self._package_path()]
         if env.get("PYTHONPATH"):
             pp.append(env["PYTHONPATH"])
         env["PYTHONPATH"] = os.pathsep.join(pp)
