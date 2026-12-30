@@ -35,23 +35,34 @@ jobs:
       - run: uv sync --python ${{ matrix.python }}
       - run: uv run pytest -q -p no:logging
 
-  langgraph:
-    # The adapter relies on LangGraph internals: check the oldest supported version and the newest.
+  frameworks:
+    # Adapters rely on framework internals: check a fixed version and the newest of each.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        packages:
-          - "langgraph==0.2.76 langgraph-checkpoint==2.1.2 langgraph-checkpoint-sqlite==2.0.11"
-          - "--upgrade langgraph langgraph-checkpoint langgraph-checkpoint-sqlite"
+        include:
+          - name: langgraph fixed
+            packages: langgraph==0.2.76 langgraph-checkpoint==2.1.2 langgraph-checkpoint-sqlite==2.0.11
+            tests: tests/test_e2e_coach.py tests/test_taps.py
+          - name: langgraph latest
+            packages: --upgrade langgraph langgraph-checkpoint langgraph-checkpoint-sqlite
+            tests: tests/test_e2e_coach.py tests/test_taps.py
+          - name: openai-agents fixed
+            packages: openai-agents==0.14.8 openai==2.33.0 opentelemetry-sdk
+          - name: openai-agents latest
+            packages: --upgrade openai-agents opentelemetry-sdk
+          - name: no framework
+            packages: ""
+    name: frameworks (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: |
-          uv venv --python 3.12 /tmp/lg
-          uv pip install --python /tmp/lg/bin/python -e . "mcp>=1.9" pytest pytest-asyncio ${{ matrix.packages }}
-          /tmp/lg/bin/python -m pytest -q -p no:logging tests/test_agentgraph.py tests/test_e2e_coach.py tests/test_taps.py
+          uv venv --python 3.12 /tmp/fw
+          uv pip install --python /tmp/fw/bin/python -e . "mcp>=1.9" pytest pytest-asyncio ${{ matrix.packages }}
+          /tmp/fw/bin/python -m pytest -q -p no:logging tests/test_frameworks.py tests/test_agentgraph.py ${{ matrix.tests }}
 
   build:
     runs-on: ubuntu-latest
@@ -95,7 +106,7 @@ jobs:
   # The single required status check for branch protection: green only if every job above is.
   ci-passed:
     if: always()
-    needs: [lint, test, langgraph, build, dogfood]
+    needs: [lint, test, frameworks, build, dogfood]
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs passed

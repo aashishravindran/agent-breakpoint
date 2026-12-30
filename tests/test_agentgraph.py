@@ -1,5 +1,6 @@
 """The neutral agent graph, coverage, direct entrypoints and the adapter layer."""
 
+import importlib.util
 import subprocess
 import sys
 
@@ -22,6 +23,8 @@ from agent_breakpoint.faults.http import HttpRequest, HttpResponse
 from agent_breakpoint.faults.model import tools_called, tools_offered
 from agent_breakpoint.trace import Event, read_trace
 from tests.test_taps import harness_env
+
+needs_langgraph = pytest.mark.skipif(importlib.util.find_spec("langgraph") is None, reason="needs LangGraph")
 
 
 def declared(gid: str, name: str, **visits: int) -> AgentGraph:
@@ -193,6 +196,7 @@ def chain(names, name=None, **kw):
 """
 
 
+@needs_langgraph
 def test_langgraph_steps_nested_graphs_and_async(tmp_path):
     out = in_child(GRAPH.format(frameworks="auto") + """
 sub, _ = chain(["x", "y"])
@@ -209,6 +213,7 @@ print(asyncio.run(app.ainvoke({"n": 0}))["n"], [n for n, _ in app.get_subgraphs(
     assert ["a", "sub", False] in outer.links
 
 
+@needs_langgraph
 def test_untapped_and_tapped_checkpointers_record_the_same_calls(tmp_path):
     body = """
 from langgraph.checkpoint.memory import InMemorySaver
@@ -233,6 +238,7 @@ print(len(list(saver.list(cfg))), saver.get(cfg)["channel_values"]["n"])
     assert seen[0][1]["state:checkpointer.write"] > 0 and seen[0][1]["state:checkpointer.list"] == 1
 
 
+@needs_langgraph
 def test_custom_savers_and_stores_are_tapped_once(tmp_path):
     in_child(GRAPH.format(frameworks="auto") + """
 from langgraph.checkpoint.memory import InMemorySaver

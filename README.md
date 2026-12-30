@@ -137,16 +137,17 @@ recorded. How much it can say depends on where the graph comes from:
 
 | Source | Applies to | Total known? |
 | --- | --- | --- |
-| Declared | LangGraph 0.2 and 1.x, including nested graphs | Yes: can gate CI |
+| Declared | LangGraph 0.2 and 1.x, including nested graphs; OpenAI Agents SDK: agents, handoffs and function tools | Yes: can gate CI |
 | Named with `tap(fn, name="step:plan")` | Any Python code | Only the steps you named |
-| Observed: tools offered but never called | Any agent | No: warns, never fails |
+| Observed: tools offered but never called, plus agents and tools in OpenTelemetry traces | Any agent | No: warns, never fails |
 
 LangGraph's functional API (`@entrypoint`) isn't mapped yet. Other frameworks can be added with a
 small adapter: see [docs/frameworks.md](docs/frameworks.md).
 
 ## State taps
 
-LangGraph checkpointers and stores are tapped automatically, wherever the app uses them. Use
+LangGraph checkpointers and stores, and OpenAI Agents SDK sessions, are tapped automatically,
+wherever the app uses them. Use
 `tap()` for other state, or to give a checkpointer its own name.
 
 State faults surface later, a step, a resume or a session after they happen, so taps get their
