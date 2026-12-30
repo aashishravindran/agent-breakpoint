@@ -6,7 +6,8 @@ wrapper that records reads and writes and applies state or orchestration faults:
 * LangGraph checkpointers (``BaseCheckpointSaver``) and stores (``BaseStore``)
 * mutable mappings: key-value memory, a shared blackboard
 * any object with ``read/write/delete/list`` methods (the adapter contract)
-* callables: sub-agent calls and handoffs (orchestration faults)
+* callables: sub-agent calls and handoffs (orchestration faults), or a step of the agent when the
+  name starts with ``step:``, for the coverage map
 * a directory path: file-based memory the harness may corrupt between sessions
 """
 
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from agent_breakpoint.controller import ENV_PLAN, Controller
+from agent_breakpoint.taps.hooked import untapped
 
 T = TypeVar("T")
 
@@ -54,7 +56,7 @@ def _wrap(obj: Any, ctl: Controller, name: str | None, shared: bool) -> Any:
         if isinstance(obj, BaseCheckpointSaver):
             from agent_breakpoint.taps.langgraph import TappedCheckpointer
 
-            return TappedCheckpointer(obj, ctl, name or "checkpointer")
+            return TappedCheckpointer(untapped(obj), ctl, name or "checkpointer")
     except ImportError:
         pass
     try:
@@ -63,7 +65,7 @@ def _wrap(obj: Any, ctl: Controller, name: str | None, shared: bool) -> Any:
         if isinstance(obj, BaseStore):
             from agent_breakpoint.taps.langgraph import TappedStore
 
-            return TappedStore(obj, ctl, name or "store")
+            return TappedStore(untapped(obj), ctl, name or "store")
     except ImportError:
         pass
     if isinstance(obj, (str, Path)):
@@ -78,6 +80,10 @@ def _wrap(obj: Any, ctl: Controller, name: str | None, shared: bool) -> Any:
         from agent_breakpoint.taps.kv import TappedAdapter
 
         return TappedAdapter(obj, ctl, name or type(obj).__name__.lower(), shared=shared)
+    if callable(obj) and (name or "").startswith("step:"):
+        from agent_breakpoint.frameworks.recorder import named_step
+
+        return named_step(obj, (name or "").removeprefix("step:"))
     if callable(obj):
         from agent_breakpoint.taps.orchestration import tap_callable
 

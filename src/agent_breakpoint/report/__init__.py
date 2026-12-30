@@ -118,6 +118,47 @@ def summary_line(matrix: dict[str, Any]) -> str:
             f"Gate ({', '.join(gate.get('fail_on', []))}): {verdict}")
 
 
+def coverage_lines(matrix: dict[str, Any]) -> list[tuple[str, str]]:
+    """The coverage section as (level, text), level being "info", "warn" or "fail"."""
+    c = matrix.get("coverage")
+    if not c:
+        return []
+    out = [("warn", f"Not fully supported: {p}") for p in c["problems"]]  # never hidden
+    if c["on_low"] == "ignore":
+        return out
+    source = ", ".join(f"{n} {v}".strip() for n, v in c["frameworks"].items())
+    if c["steps"]:
+        done, total = len(c["scenarios_recorded"]), len(c["scenarios"])
+        text = f"Coverage: {c['reached']} of {c['steps']} steps reached ({c['share']:.0%}, {source})"
+        if total > 1:
+            text += f", from {done} of {total} scenarios"
+        out.append(("info", text + "."))
+        if c["never_reached"]:
+            level = "fail" if c["failed"] else "warn" if c["low"] else "info"
+            out.append((level, "Never reached, so not tested: " + ", ".join(c["never_reached"])))
+        if c["low"] and c["on_low"] == "fail":
+            out.append(("fail" if c["failed"] else "warn",
+                        f"Coverage is below the minimum of {c['min']:.0%}"
+                        + ("." if c["failed"] else "; the gate applies once every scenario is recorded.")))
+    else:
+        out.append(("info", "Coverage: observed only. No framework described this agent's steps, so "
+                            "paths the run didn't take can't be listed."))
+    if c["named_never_reached"]:
+        out.append(("warn", "Named steps never reached: " + ", ".join(c["named_never_reached"])))
+    if c["tools"]:
+        text = f"Tools: {c['tools'] - len(c['unused_tools'])} of {c['tools']} offered tools called."
+        if c["unused_tools"]:
+            text += " Never called: " + ", ".join(c["unused_tools"])
+        out.append(("warn" if c["unused_tools"] else "info", text))
+    return out
+
+
+def print_coverage(matrix: dict[str, Any], console: Console) -> None:
+    style = {"info": "", "warn": "yellow", "fail": "bold red"}
+    for level, text in coverage_lines(matrix):
+        console.print(Text(text, style=style[level]))
+
+
 def print_matrix(matrix: dict[str, Any], console: Console | None = None, all_cells: bool = False) -> None:
     console = console or Console()
     console.print(grid(matrix))
@@ -127,6 +168,7 @@ def print_matrix(matrix: dict[str, Any], console: Console | None = None, all_cel
     if matrix.get("skipped"):
         console.print(f"[yellow]{len(matrix['skipped'])} cells skipped[/]: "
                       f"{matrix['skipped'][0]['reason']}")
+    print_coverage(matrix, console)
     console.print(summary_line(matrix))
 
 
@@ -140,6 +182,8 @@ def markdown(matrix: dict[str, Any]) -> str:
         bad = next((t for t in c["trials"] if Grade(t["grade"]) == worst), c["trials"][0])
         why = _why(bad)
         lines.append(f"| {worst.label} | `{_cell_title(c)}` | {dist} | {why.replace('|', '/')} |")
+    if cov := coverage_lines(matrix):
+        lines += ["", *(f"- {text}" for _, text in cov)]
     return "\n".join(lines) + "\n"
 
 
@@ -158,6 +202,12 @@ def junit(matrix: dict[str, Any], fail_on: list[str] | None = None) -> str:
             body = f'<failure message="{worst.label}" type="{worst.value}">{msg}</failure>'
         cases.append(f'  <testcase classname="agent_breakpoint.{escape(matrix["scenario"])}" '
                      f'name="{name}" time="{sum(t["duration_s"] for t in c["trials"]):.3f}">{body}</testcase>')
+    if matrix.get("gate", {}).get("coverage_failed"):
+        failures += 1
+        msg = escape("; ".join(t for level, t in coverage_lines(matrix) if level == "fail"), {'"': "&quot;"})
+        cases.append(f'  <testcase classname="agent_breakpoint.{escape(matrix["scenario"])}" '
+                     f'name="coverage" time="0"><failure message="Low coverage" type="coverage">{msg}'
+                     "</failure></testcase>")
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'
             f'<testsuite name="agent-breakpoint" tests="{len(cases)}" failures="{failures}">\n'
             + "\n".join(cases) + "\n</testsuite>\n")

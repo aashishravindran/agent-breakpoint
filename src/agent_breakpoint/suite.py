@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agent_breakpoint.agentgraph import build_agent_graph, coverage, save_and_combine
 from agent_breakpoint.combos import candidates, ddmin
 from agent_breakpoint.config import Config, Scenario, Tier
 from agent_breakpoint.discovery import FailurePointGraph, build_graph
@@ -53,6 +54,7 @@ class Matrix:
     totals: dict[str, Any] = field(default_factory=dict)
     gate: dict[str, Any] = field(default_factory=dict)
     run_dir: str = ""
+    coverage: dict[str, Any] = field(default_factory=dict)
 
     def failing(self, fail_on: list[Grade]) -> list[CellResult]:
         return [c for c in self.cells if any(g in fail_on for g in c.grades)]
@@ -61,11 +63,13 @@ class Matrix:
         return {"run_id": self.run_id, "scenario": self.scenario, "tier": self.tier,
                 "created": self.created, "baseline": self.baseline, "graph": self.graph,
                 "cells": [c.to_json() for c in self.cells], "skipped": self.skipped,
-                "totals": self.totals, "gate": self.gate, "run_dir": self.run_dir}
+                "totals": self.totals, "gate": self.gate, "run_dir": self.run_dir,
+                "coverage": self.coverage}
 
 
 def _config_hash(cfg: Config, scenario: Scenario) -> str:
     return stable_hash({"entrypoint": cfg.entrypoint, "scenario": scenario.model_dump(),
+                        "args": cfg.args, "answer": cfg.answer, "frameworks": cfg.frameworks,
                         "seed": cfg.seed, "packs": cfg.packs, "safety": cfg.safety})
 
 
@@ -117,6 +121,16 @@ def run_baseline(h: Harness, scenario: Scenario, runs: int, progress: Progress
     return trials, graph
 
 
+def measure_coverage(cfg: Config, scenario: Scenario, baseline: TrialResult
+                     ) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The agent's graph as this scenario saw it, and coverage over every recorded scenario."""
+    here = build_agent_graph(baseline.trace)
+    names = [s.name for s in cfg.scenarios]
+    combined, recorded = save_and_combine(cfg.run_path / "coverage.json", scenario.name, here, names)
+    return here.to_json(), coverage(combined, here, recorded, names, cfg.coverage.min,
+                                    cfg.coverage.on_low)
+
+
 def _run(cfg: Config, h: Harness, tier: Tier, tier_name: str, scenario: Scenario,
          incremental: bool, only_kinds: set[str] | None,
          cells_filter: Callable[[Cell], bool] | None, progress: Progress) -> Matrix:
@@ -134,6 +148,7 @@ def _run(cfg: Config, h: Harness, tier: Tier, tier_name: str, scenario: Scenario
                     baseline={"n": len(baseline), "grades": [g.value for g in base_grades],
                               "trials": [t.to_json() for t in baseline]},
                     graph=graph.to_json(), run_dir=str(h.run_dir))
+    matrix.graph["agent"], matrix.coverage = measure_coverage(cfg, scenario, baseline[0])
 
     def run_cell(cell: Cell) -> CellResult | None:
         nonlocal spent
@@ -194,7 +209,8 @@ def _run(cfg: Config, h: Harness, tier: Tier, tier_name: str, scenario: Scenario
     failing = matrix.failing(fail_on)
     nothing_ran = not matrix.cells and bool(matrix.skipped)
     matrix.gate = {"fail_on": [g.value for g in fail_on], "failed_cells": [c.cell.key for c in failing],
-                   "passed": not failing and not nothing_ran}
+                   "coverage_failed": bool(matrix.coverage["failed"]),
+                   "passed": not failing and not nothing_ran and not matrix.coverage["failed"]}
     save_matrix(cfg, matrix)
     return matrix
 

@@ -144,6 +144,69 @@ def has_tool_call(resp: HttpResponse) -> bool:
     return any(m in body for m in (b'"tool_calls"', b'"tool_use"', b'"toolUse"', b'"functionCall"'))
 
 
+def _json_parts(body: bytes) -> list[Any]:
+    """The body as JSON values: one for a plain response, one per event for a stream."""
+    text = body.decode("utf-8", "ignore")
+    try:
+        return [json.loads(text)]
+    except ValueError:
+        pass
+    parts = []
+    for line in text.splitlines():
+        try:
+            parts.append(json.loads(line.removeprefix("data:").strip()))
+        except ValueError:
+            continue
+    return parts
+
+
+def tools_offered(req: HttpRequest) -> list[str]:
+    """Names of the tools a request offers the model, for any supported provider."""
+    data = req.json()
+    if not isinstance(data, dict):
+        return []
+    config = data.get("toolConfig")
+    tools = data.get("tools") or (config.get("tools") if isinstance(config, dict) else None) or []
+    names = []
+    for t in tools if isinstance(tools, list) else []:
+        if not isinstance(t, dict):
+            continue
+        declared = t.get("functionDeclarations") or t.get("function_declarations")  # Gemini
+        for spec in declared or [t.get("function") or t.get("toolSpec") or t]:
+            if isinstance(spec, dict) and isinstance(spec.get("name"), str):
+                names.append(spec["name"])
+    return list(dict.fromkeys(names))
+
+
+def tools_called(resp: HttpResponse) -> list[str]:
+    """Names of the tools a response asks to call, one entry per call."""
+    names: list[str] = []
+
+    def walk(x: Any) -> None:
+        if isinstance(x, list):
+            for v in x:
+                walk(v)
+            return
+        if not isinstance(x, dict):
+            return
+        for call in x.get("tool_calls") or []:
+            fn = call.get("function") if isinstance(call, dict) else None
+            if isinstance(fn, dict) and fn.get("name"):
+                names.append(fn["name"])
+        if x.get("type") in ("tool_use", "function_call") and x.get("name"):
+            names.append(x["name"])
+        for key in ("toolUse", "functionCall"):
+            if isinstance(x.get(key), dict) and x[key].get("name"):
+                names.append(x[key]["name"])
+        for k, v in x.items():
+            if k not in ("tool_calls", "input", "arguments", "args"):  # not inside the arguments
+                walk(v)
+
+    for part in _json_parts(resp.body):
+        walk(part)
+    return [n for n in names if isinstance(n, str)]
+
+
 PACK = Pack(
     name="model",
     description="Crash, omission and wrong-value faults on the model API",

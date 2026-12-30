@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from agent_breakpoint.faults.base import BoundaryKind
-from agent_breakpoint.trace import Event, stable_hash
+from agent_breakpoint.trace import MAP_KINDS, Event, stable_hash
 
 
 @dataclass
@@ -84,6 +84,7 @@ def _kind(e: Event) -> str:
 
 
 def build_graph(events: list[Event]) -> FailurePointGraph:
+    events = [e for e in events if e.kind not in MAP_KINDS]
     g = FailurePointGraph(events=sorted(events, key=lambda e: e.ts))
     schemas: dict[str, str] = {}
     destructive: set[str] = set()

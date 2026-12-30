@@ -12,6 +12,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+# Events that describe the agent's own graph. They aren't boundary calls: nothing is injected there,
+# and grading and root-cause analysis don't look at them.
+MAP_KINDS = ("graph", "step")
+
 
 def stable_hash(obj: Any) -> str:
     if isinstance(obj, (bytes, bytearray)):

@@ -76,6 +76,7 @@ class Scenario(_Model):
     name: str
     identity: str | None = None  # acting identity, for canary-leak checks
     task: dict[str, Any]
+    args: dict[str, Any] | None = None  # added to, or overriding, the config's ``args``
     seed: str | None = None  # "module:function(sandbox)"
     invariants: list[str] = Field(default_factory=list)  # "module:function(sandbox, outcome)"
     sessions: int = 1
@@ -116,8 +117,22 @@ class Gate(_Model):
         return [Grade.parse(x) if isinstance(x, str) else x for x in v]
 
 
+class Coverage(_Model):
+    """How much of the agent's declared graph the scenarios must reach, and what happens if they
+    don't. A graph that is only observed has no known total, so it can never fail."""
+
+    min: float = Field(default=1.0, ge=0, le=1)
+    on_low: Literal["ignore", "warn", "fail"] = "warn"
+
+
 class Config(_Model):
     entrypoint: str
+    # Set ``args`` (even to {}) to call the entrypoint directly with keyword arguments, instead of
+    # as run(task, sandbox). Placeholders: {prompt} {sandbox} {thread_id} {session} {inputs.NAME}.
+    args: dict[str, Any] | None = None
+    answer: str | None = None  # with ``args``: dotted path to the answer in the return value
+    # Framework adapters: "auto", "off", or a list of "auto" and "module:Class".
+    frameworks: str | list[str] = "auto"
     python: str | None = None  # interpreter for the agent (e.g. the app's .venv); default: ours
     python_path: list[str] = Field(default_factory=lambda: ["."])
     cwd: str = "."
@@ -137,6 +152,7 @@ class Config(_Model):
         }
     )
     gate: Gate = Field(default_factory=Gate)
+    coverage: Coverage = Field(default_factory=Coverage)
     packs: list[str] | Literal["all"] = "all"
     safety: list[str] = Field(
         default_factory=lambda: ["side_effect_ledger", "destructive_after_fault", "budget_cap",
@@ -167,6 +183,11 @@ class Config(_Model):
             if s.name == name:
                 return s
         raise KeyError(f"unknown scenario {name!r}")
+
+    def call_args(self, scenario: Scenario) -> dict[str, Any] | None:
+        if self.args is None and scenario.args is None:
+            return None
+        return {**(self.args or {}), **(scenario.args or {})}
 
     def foreign_canaries(self, scenario: Scenario) -> list[str]:
         return [c.value for c in self.canaries if c.owner != scenario.identity]

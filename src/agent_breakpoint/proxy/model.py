@@ -27,7 +27,7 @@ from agent_breakpoint.config import Budgets, ModelBoundary, Pricing
 from agent_breakpoint.controller import Controller
 from agent_breakpoint.faults.base import Action, BoundaryKind, Kill
 from agent_breakpoint.faults.http import HttpRequest, HttpResponse, clean_headers
-from agent_breakpoint.faults.model import error_response, has_tool_call
+from agent_breakpoint.faults.model import error_response, has_tool_call, tools_called, tools_offered
 from agent_breakpoint.proxy.http_actions import fail_response, realize, status_of, to_response
 from agent_breakpoint.trace import Event, stable_hash
 
@@ -173,11 +173,13 @@ class ModelProxy:
         tags = request_tags(req)
         ev = Event(boundary=self.boundary, kind="model", call_index=idx, provider=provider,
                    op=req.method, tags=tags, req_hash=cache_key(req))
+        if offered := tools_offered(req):
+            ev.detail["tools_offered"] = offered
         started = time.time()
 
         blown = self._check_budget()
         if blown:
-            ev.status, ev.detail = "error", {"budget": blown}
+            ev.status, ev.detail["budget"] = "error", blown
             ctl.record(ev)
             return fail_response(error_response(provider, 429, "budget_exceeded",
                                                 f"agent-breakpoint budget cap reached: {blown}"))
@@ -228,6 +230,7 @@ class ModelProxy:
 
         if has_tool_call(resp):
             ev.tags.append("tool_call")
+            ev.detail["tools_called"] = tools_called(resp)
 
         # Response-side hooks.
         for d in decisions:

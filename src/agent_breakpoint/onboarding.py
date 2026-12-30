@@ -3,6 +3,7 @@ normal run into a scenario and suggests invariants from the end-state diff."""
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -73,8 +74,8 @@ def detect(root: Path) -> Detection:
                 continue
             d.mcp_config, d.mcp_servers = name, sorted(servers)
             break
-    src = "\n".join(p.read_text(errors="ignore") for p in list(root.rglob("*.py"))[:400]
-                    if ".venv" not in p.parts and "site-packages" not in p.parts)
+    own = (p for p in root.rglob("*.py") if not {".venv", "venv", "site-packages"} & set(p.parts))
+    src = "\n".join(p.read_text(errors="ignore") for p in itertools.islice(own, 400))
     d.checkpointer = "checkpointer=" in src
     return d
 
@@ -84,6 +85,10 @@ def config_yaml(d: Detection) -> str:
         "# agent-breakpoint config. Docs: https://github.com/aashishravindran/agent-breakpoint",
         "# Detected: " + (", ".join(d.frameworks) or "no known framework"),
         "entrypoint: agent_breakpoint_entry:run",
+        "# Or skip that file and call your own function directly:",
+        "#   entrypoint: my_app:run_agent",
+        '#   args: {question: "{prompt}", data_dir: "{sandbox}/data"}',
+        "#   answer: result.text          # where the answer is in what it returns",
         'python_path: ["."]',
         "# python: .venv/bin/python   # run the agent with the app's own interpreter",
         "",

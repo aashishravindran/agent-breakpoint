@@ -1,0 +1,20 @@
+# An unmodified LangGraph app, called directly: no adapter file and no tap(). No model needed.
+entrypoint: examples.toy_coach.app:plan_session
+args: {user: u1, data_dir: "{sandbox}/data"}
+answer: plan
+python_path: ["../.."]
+
+scenarios:
+  - name: injured
+    task: {prompt: "Plan today's session"}
+    seed: examples.toy_coach.checks:injured_yesterday
+    invariants: [examples.toy_coach.checks:must_rest]
+  - name: healthy
+    task: {prompt: "Plan today's session"}
+    args: {injured: false}
+    invariants: [examples.toy_coach.checks:state_saved]
+
+coverage: {min: 0.7, on_low: warn}
+budgets: {wall_clock_s: 60}
+tiers:
+  quick: {runs: 1, max_cells: 80, busiest: null}
