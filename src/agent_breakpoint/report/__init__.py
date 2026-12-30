@@ -189,7 +189,7 @@ def sarif(matrix: dict[str, Any], config_path: str = "agent-breakpoint.yaml") ->
                            "replay": f"agent-breakpoint replay '{c['key']}'"},
         })
     return {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
-            "runs": [{"tool": {"driver": {"name": "agent-breakpoint", "version": "0.1.0",
+            "runs": [{"tool": {"driver": {"name": "agent-breakpoint", "version": "0.1.1",
                                           "informationUri": "https://github.com/aashishravindran/agent-breakpoint",
                                           "rules": list(rules.values())}},
                       "results": results}]}

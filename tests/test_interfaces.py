@@ -87,3 +87,37 @@ def test_pytest_plugin(pytester, bank_config):
     res = pytester.runpytest_subprocess(f"--agent-breakpoint-config={cfg}", "-q")
     res.assert_outcomes(passed=1, failed=1)
     res.stdout.fnmatch_lines(["*context.dropped_system_prompt*"])
+
+
+def test_agent_does_not_see_the_harness_dependencies(bank_config, tmp_path):
+    """Installed from a wheel, the package sits in a site-packages full of other libraries. None
+    of them may reach the agent, which can run in its own environment with other versions."""
+    import shutil
+
+    import agent_breakpoint
+
+    site = tmp_path / "site-packages"
+    shutil.copytree(os.path.dirname(agent_breakpoint.__file__), site / "agent_breakpoint")
+    (site / "harness_only_dep.py").write_text("")
+    script = f"""
+import subprocess, sys
+from pathlib import Path
+sys.path.insert(0, {str(site)!r})
+import agent_breakpoint
+assert Path(agent_breakpoint.__file__).is_relative_to(Path({str(site)!r}).resolve()) or \
+    agent_breakpoint.__file__.startswith({str(site)!r})
+from agent_breakpoint import Sandbox
+from agent_breakpoint.config import load_config
+from agent_breakpoint.controller import Plan
+from agent_breakpoint.runner import Harness
+cfg = load_config({str(bank_config.root / "agent-breakpoint.yaml")!r})
+root = Path({str(tmp_path)!r})
+env = Harness(cfg)._child_env(root, Sandbox(root), Plan(), 1, False, cfg.scenario(None))
+code = "import agent_breakpoint, importlib.util as u; print(u.find_spec('harness_only_dep'))"
+print(subprocess.run([sys.executable, "-c", code], env=env, cwd=root, capture_output=True,
+                     text=True, check=True).stdout)
+"""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "None", r.stdout
