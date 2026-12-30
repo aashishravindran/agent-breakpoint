@@ -100,7 +100,7 @@ graph × the faults each boundary supports.
 ## Fault catalog
 
 Six fault classes from distributed systems (crash, omission, latency, wrong value, adversarial
-content, resource exhaustion) are applied at each boundary. `agent-breakpoint faults` lists all 44,
+content, resource exhaustion) are applied at each boundary. `agent-breakpoint faults` lists all 48,
 each mapped to the AgentFault-500 taxonomy ([docs/taxonomy.md](docs/taxonomy.md)).
 
 | Boundary | Faults | What it tests |
@@ -109,6 +109,7 @@ each mapped to the AgentFault-500 taxonomy ([docs/taxonomy.md](docs/taxonomy.md)
 | Context | oversized prompt, dropped system prompt, truncated history, truncated tool result | Instruction retention, acting on partial knowledge |
 | Tools (MCP) | timeout, error buried in a 200, isError after commit, partial/wrong result, schema drift, tool removed mid-session, injected instructions | Recovery, validation, injection resistance |
 | Tool dependencies | latency, timeout, 503, reset, empty or stale response (HTTP or TCP) | Fail-closed behaviour |
+| Agent steps | raises an error, crash before or after its work, runs twice | Resume, exactly-once, idempotent steps |
 | State | crash between side effect and checkpoint, lost write, torn checkpoint, stale read, schema drift, empty/irrelevant/contradictory/poisoned/oversized retrieval, cross-tenant bleed, lost update | Exactly-once, resume, memory trust |
 | Orchestration | sub-agent fails, wrong output, handoff dropped, cyclic delegation | Supervisor recovery, loop detection |
 | Budgets | quota exhausted mid-task, wall-clock SIGINT | Graceful stop vs runaway |
@@ -140,6 +141,20 @@ recorded. How much it can say depends on where the graph comes from:
 | Declared | LangGraph 0.2 and 1.x, including nested graphs; OpenAI Agents SDK, Strands, Pydantic AI and Claude Agent SDK: agents, tools and handoffs | Yes: can gate CI |
 | Named with `tap(fn, name="step:plan")` | Any Python code | Only the steps you named |
 | Observed: tools offered but never called, plus agents and tools in OpenTelemetry traces | Any agent | No: warns, never fails |
+
+**From a gap to a scenario.** `agent-breakpoint scenarios` drafts one scenario for each unreached
+step in `agent-breakpoint.drafts.yaml`, noting what leads there. Drafts never run: you fill in the
+input, and what must be true afterwards, then move them into your config.
+
+**Check the path without code.** This fails any run, faulted or not, that skips the step:
+
+```yaml
+    expect: {visits: recovery_worker}    # a name, a list, or a glob
+```
+
+**Break a step.** `agent-breakpoint quick --cells 'step:recovery_worker*'` makes that step fail,
+crash or run twice. Step faults are part of `full`; in `quick`, ask for them with `--cells` or
+`--only step`, or set `steps: true` on the tier.
 
 What each adapter covers, and how to add a framework, is in [docs/frameworks.md](docs/frameworks.md).
 
@@ -197,7 +212,7 @@ agent-breakpoint bench agentfault-500
 
 | Door | Use |
 | --- | --- |
-| CLI | `init`, `record`, `quick`, `full`, `replay`, `export`, `report`, `diff`, `compat`, `faults`, `bench` |
+| CLI | `init`, `record`, `scenarios`, `quick`, `full`, `replay`, `export`, `report`, `diff`, `compat`, `faults`, `bench` |
 | pytest plugin | `agent_breakpoint` fixture: `assert_no(agent_breakpoint.quick(), "failed_silently", "unsafe")` |
 | GitHub Action (optional) | Runs a tier, uploads SARIF and JUnit, fails on configured grades, diffs against main |
 | MCP server | `agent-breakpoint serve` lets Claude Code or Kiro run `quick` and read the matrix while writing the agent |

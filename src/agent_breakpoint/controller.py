@@ -33,6 +33,8 @@ ENV_RESTART = "AGENT_BREAKPOINT_RESTART"  # set on a resumed process: crash faul
 ENV_SESSION = "AGENT_BREAKPOINT_SESSION"
 ENV_CANARIES = "AGENT_BREAKPOINT_CANARIES"  # JSON list of strings the MCP proxy watches for
 
+CRASHES = ("state.crash_before_checkpoint", "step.crash_before", "step.crash_after")
+
 
 @dataclass
 class FaultSpec:
@@ -138,7 +140,7 @@ class Controller:
             fault = self.registry.get(spec.fault)
             if not fault.applies(kind, provider=provider, op=op):
                 continue
-            if self.restarted and fault.id == "state.crash_before_checkpoint":
+            if self.restarted and fault.id in CRASHES:
                 continue
             params = {**{k: v for k, v in fault.default_params.items() if k not in ("sticky", "sweep")},
                       **spec.params}

@@ -82,8 +82,7 @@ class ClaudeAgentSDKAdapter:
 
                 @functools.wraps(handler)
                 async def visited(*a: Any, **k: Any) -> Any:
-                    rec.visit(declare([step], [step]), step)
-                    return await handler(*a, **k)
+                    return await rec.around(declare([step], [step]), step, handler, *a, **k)
 
                 self.handler = visited
 
@@ -132,7 +131,7 @@ class ClaudeAgentSDKAdapter:
             def used(tool: str, given: dict[str, Any]) -> None:
                 who = given.get("subagent_type") if tool in DELEGATE else None
                 if who in subagents:
-                    rec.visit(declare([who], []), who)
+                    rec.visit(declare([who], []), who, stoppable=False)  # already started elsewhere
                 elif who:
                     rec.observed("agents", str(who))
                 else:

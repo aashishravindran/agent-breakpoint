@@ -67,9 +67,9 @@ class PydanticAIAdapter:
             @functools.wraps(call)
             async def call_tool(self: Any, name: str, *args: Any, **kwargs: Any) -> Any:
                 agent = _RUNNING.get()
-                if agent is not None:
-                    rec.visit(_declare(agent, rec, name), name)
-                return await call(self, name, *args, **kwargs)
+                if agent is None:
+                    return await call(self, name, *args, **kwargs)
+                return await rec.around(_declare(agent, rec, name), name, call, self, name, *args, **kwargs)
 
             mod.FunctionToolset.call_tool = call_tool
 

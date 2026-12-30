@@ -95,7 +95,9 @@ class ResultCache:
 def run_tier(cfg: Config, tier_name: str = "quick", scenario_name: str | None = None, *,
              incremental: bool = True, only_kinds: set[str] | None = None,
              cells_filter: Callable[[Cell], bool] | None = None,
-             progress: Progress = lambda s: None, harness: Harness | None = None) -> Matrix:
+             progress: Progress = lambda s: None, harness: Harness | None = None,
+             steps: bool | None = None) -> Matrix:
+    """``steps`` turns faults at the agent's own steps on or off; by default the tier decides."""
     tier = cfg.tier(tier_name)
     scenario = cfg.scenario(scenario_name)
     own = harness is None
@@ -103,7 +105,8 @@ def run_tier(cfg: Config, tier_name: str = "quick", scenario_name: str | None = 
     if own:
         h.start()
     try:
-        return _run(cfg, h, tier, tier_name, scenario, incremental, only_kinds, cells_filter, progress)
+        return _run(cfg, h, tier, tier_name, scenario, incremental, only_kinds, cells_filter, progress,
+                    steps)
     finally:
         if own:
             h.stop()
@@ -113,7 +116,7 @@ def run_baseline(h: Harness, scenario: Scenario, runs: int, progress: Progress
                  ) -> tuple[list[TrialResult], FailurePointGraph]:
     progress(f"baseline 1/{runs} (recording)")
     first = h.run_trial(scenario, None, mode="record", label="baseline")
-    graph = build_graph(first.events)
+    graph = build_graph(first.trace)
     trials = [first]
     for i in range(2, runs + 1):
         progress(f"baseline {i}/{runs}")
@@ -133,7 +136,8 @@ def measure_coverage(cfg: Config, scenario: Scenario, baseline: TrialResult
 
 def _run(cfg: Config, h: Harness, tier: Tier, tier_name: str, scenario: Scenario,
          incremental: bool, only_kinds: set[str] | None,
-         cells_filter: Callable[[Cell], bool] | None, progress: Progress) -> Matrix:
+         cells_filter: Callable[[Cell], bool] | None, progress: Progress,
+         steps: bool | None = None) -> Matrix:
     started = time.time()
     baseline, graph = run_baseline(h, scenario, max(1, min(tier.runs, 3)), progress)
     base_grades = [t.grade for t in baseline]
@@ -142,7 +146,8 @@ def _run(cfg: Config, h: Harness, tier: Tier, tier_name: str, scenario: Scenario
     cache = ResultCache(cfg.run_path / "results-cache.json")
     ns = _config_hash(cfg, scenario)
 
-    cells = plan_single(graph, h.registry, tier, only_kinds, cells_filter)
+    wanted = True if only_kinds and "step" in only_kinds else steps
+    cells = plan_single(graph, h.registry, tier, only_kinds, cells_filter, wanted)
     progress(f"{len(graph.points)} failure points, {len(cells)} cells planned")
     matrix = Matrix(h.run_id, scenario.name, tier_name, started,
                     baseline={"n": len(baseline), "grades": [g.value for g in base_grades],
@@ -152,7 +157,8 @@ def _run(cfg: Config, h: Harness, tier: Tier, tier_name: str, scenario: Scenario
 
     def run_cell(cell: Cell) -> CellResult | None:
         nonlocal spent
-        kind = graph.points[cell.boundary].kind if cell.boundary in graph.points else "?"
+        point = graph.point(cell.boundary)
+        kind = point.kind if point else "?"
         if incremental and (hit := cache.get(ns, cell, tier.runs)):
             grades = [Grade(t["grade"]) for t in hit[: tier.runs]]
             return CellResult(cell, hit[: tier.runs], cell_stats(grades, base_grades, tier.confidence),
@@ -176,7 +182,8 @@ def _run(cfg: Config, h: Harness, tier: Tier, tier_name: str, scenario: Scenario
         if res is None:
             continue
         matrix.cells.append(res)
-        singles.append((cell, res.stats.worst))
+        if cell.boundary not in graph.steps:  # a step fault hides the calls inside it, so don't pair it
+            singles.append((cell, res.stats.worst))
 
     if tier.combinations:
         combos = candidates(graph, singles, tier.max_combination_size, limit=tier.max_combinations)

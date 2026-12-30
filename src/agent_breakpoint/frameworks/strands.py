@@ -50,6 +50,30 @@ class _TappedRepository:
                                           dataclasses.replace(session_message, message=message), **kwargs)
 
 
+def _step_tool() -> type:
+    from strands.types.tools import AgentTool  # type: ignore[import-not-found]
+
+    class StepTool(AgentTool):
+        """The selected tool, with its call reported as a step. Strands lets hooks swap the tool."""
+
+        def __init__(self, inner: Any, rec: Recorder, gid: str, step: str) -> None:
+            super().__init__()
+            self._inner, self._report = inner, (rec, gid, step)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.__dict__["_inner"], name)
+
+        tool_name = property(lambda self: self._inner.tool_name)
+        tool_spec = property(lambda self: self._inner.tool_spec)
+        tool_type = property(lambda self: self._inner.tool_type)
+
+        def stream(self, *args: Any, **kwargs: Any) -> Any:
+            rec, gid, step = self._report
+            return rec.around(gid, step, self._inner.stream, *args, **kwargs)
+
+    return StepTool
+
+
 class StrandsAdapter:
     name = "Strands"
     distribution = "strands-agents"
@@ -65,13 +89,15 @@ class StrandsAdapter:
                     BeforeToolInvocationEvent as BeforeToolCallEvent,
                 )
 
+            _StepTool = _step_tool()
+
             def on_agent(event: Any) -> None:
                 rec.visit(_declare(event.agent, rec), event.agent.name)
 
             def on_tool(event: Any) -> None:
                 step = event.tool_use.get("name")
-                if step in _tools(event.agent):
-                    rec.visit(_declare(event.agent, rec), step)
+                if event.selected_tool is not None and step in _tools(event.agent):
+                    event.selected_tool = _StepTool(event.selected_tool, rec, _declare(event.agent, rec), step)
 
             original = mod.Agent.__init__
 
@@ -143,9 +169,10 @@ def _watch_nodes(cls: Any, kind: str, rec: Recorder) -> None:
     @functools.wraps(execute)
     def _execute_node(self: Any, node: Any, *args: Any, **kwargs: Any) -> Any:
         gid = getattr(self, "_agent_breakpoint_graph", None)
-        if gid:
-            rec.visit(gid, node.node_id)
-        return execute(self, node, *args, **kwargs)  # a coroutine or an async generator, by version
+        if not gid:
+            return execute(self, node, *args, **kwargs)
+        # a coroutine or an async generator, by version
+        return rec.around(gid, node.node_id, execute, self, node, *args, **kwargs)
 
     cls.__init__ = __init__
     cls._execute_node = _execute_node

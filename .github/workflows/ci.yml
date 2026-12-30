@@ -76,7 +76,7 @@ jobs:
         run: |
           uv venv --python 3.12 /tmp/fw
           uv pip install --python /tmp/fw/bin/python -e . "mcp>=1.9" pytest pytest-asyncio $PACKAGES
-          /tmp/fw/bin/python -m pytest -q -p no:logging tests/test_frameworks.py tests/test_agentgraph.py ${{ matrix.tests }}
+          /tmp/fw/bin/python -m pytest -q -p no:logging tests/test_frameworks.py tests/test_agentgraph.py tests/test_steps.py ${{ matrix.tests }}
 
   build:
     runs-on: ubuntu-latest

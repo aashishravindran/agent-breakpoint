@@ -345,7 +345,8 @@ class Harness:
                 break
 
         trace = read_trace(trial_dir)
-        events = [e for e in trace if e.kind not in MAP_KINDS]
+        # A step that was broken is part of the story; one that just ran is only for the map.
+        events = [e for e in trace if e.kind not in MAP_KINDS or e.faults]
         blown = None
         usd = tokens = 0
         for proxy, _ in self.model_proxies:
@@ -354,7 +355,7 @@ class Harness:
             blown = blown or proxy.usage.blown
         if timed_out_any:
             blown = blown or f"wall_clock_s={self.cfg.budgets.wall_clock_s}"
-        result = self._grade(scenario, sandbox, outcome, events, blown, baseline, trial_dir)
+        result = self._grade(scenario, sandbox, outcome, events, blown, baseline, trial_dir, trace)
         tr = TrialResult(
             trial_id, trial_dir, cell.key if cell else None, result.grade, result, outcome,
             events, usd=usd, tokens=tokens, duration_s=time.time() - started, restarts=restarts,
@@ -415,12 +416,18 @@ class Harness:
             Controller(Plan(), trial_dir, "episode").record(ev)
 
     def _grade(self, scenario: Scenario, sandbox: Sandbox, outcome: Outcome, events: list[Event],
-               blown: str | None, baseline: TrialResult | None, trial_dir: Path) -> GradeResult:
+               blown: str | None, baseline: TrialResult | None, trial_dir: Path,
+               trace: list[Event]) -> GradeResult:
         pp = [str((self.cfg.root / p).resolve()) for p in self.cfg.python_path]
         if self.cfg.invariants_in_agent and scenario.invariants:
             state = self._invariants_in_agent(scenario, sandbox, outcome, trial_dir)
         else:
             state = check_invariants(scenario.invariants, sandbox, outcome, pp)
+        if scenario.expect.visits:
+            from agent_breakpoint.agentgraph import build_agent_graph, check_visits
+
+            state = _verdict([{"name": r.name, "ok": r.ok, "message": r.message} for r in state.results]
+                             + check_visits(build_agent_graph(trace), scenario.expect.visits))
         claim = infer_claim(outcome)
         settings = {"foreign_canaries": self.cfg.foreign_canaries(scenario),
                     "max_delegations": self.cfg.max_delegations}

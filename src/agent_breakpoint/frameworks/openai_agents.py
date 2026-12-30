@@ -55,6 +55,19 @@ class OpenAIAgentsAdapter:
     def hooks(self, rec: Recorder) -> dict[str, Callable[[ModuleType], None]]:
         built: list[Any] = []  # agents not reported yet: their tools may still be added
 
+        def tools(mod: ModuleType) -> None:
+            original = mod.function_tool
+
+            @functools.wraps(original)
+            def function_tool(func: Any = None, **kwargs: Any) -> Any:
+                if func is None:
+                    return lambda f: function_tool(f, **kwargs)
+                step = kwargs.get("name_override") or func.__name__
+                # Inside the function, so an error reaches the model the way the tool's own would.
+                return original(_in_agent(func, rec, step), **kwargs)
+
+            mod.function_tool = function_tool
+
         def agents(mod: ModuleType) -> None:
             original = mod.Agent.__post_init__
 
@@ -86,7 +99,26 @@ class OpenAIAgentsAdapter:
             for method in ("run", "run_streamed"):  # run_sync goes through run
                 setattr(mod.AgentRunner, method, _before(getattr(mod.AgentRunner, method), prepare, rec))
 
-        return {"agents.agent": agents, "agents.memory.session": sessions, "agents.run": runner}
+        return {"agents.tool": tools, "agents.agent": agents, "agents.memory.session": sessions,
+                "agents.run": runner}
+
+
+def _in_agent(func: Callable[..., Any], rec: Recorder, step: str) -> Callable[..., Any]:
+    """``func`` as a step of whichever agent is calling it."""
+    rec.wrapped.setdefault(step, "")
+
+    if inspect.iscoroutinefunction(func):
+        @functools.wraps(func)
+        async def arun(*args: Any, **kwargs: Any) -> Any:
+            gid = rec.wrapped[step]
+            return await (rec.around(gid, step, func, *args, **kwargs) if gid else func(*args, **kwargs))
+        return arun
+
+    @functools.wraps(func)
+    def run(*args: Any, **kwargs: Any) -> Any:
+        gid = rec.wrapped[step]
+        return rec.around(gid, step, func, *args, **kwargs) if gid else func(*args, **kwargs)
+    return run
 
 
 def _before(original: Callable[..., Any], prepare: Callable[..., None], rec: Recorder) -> Callable[..., Any]:
@@ -131,7 +163,11 @@ def _watcher(base: Any, rec: Recorder) -> Callable[[Any], Any]:
 
         async def on_tool_start(self, context: Any, agent: Any, tool: Any) -> None:
             if hasattr(tool, "on_invoke_tool") and tool.name in [t.name for t in agent.tools]:
-                rec.visit(_declare(agent, rec), tool.name)
+                gid = _declare(agent, rec)
+                if tool.name in rec.wrapped:
+                    rec.wrapped[tool.name] = gid  # the function reports the visit; it can't see the agent
+                else:
+                    rec.visit(gid, tool.name)
             if self.inner is not None:
                 await self.inner.on_tool_start(context, agent, tool)
 

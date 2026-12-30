@@ -51,6 +51,11 @@ class FailurePointGraph:
     edges: dict[str, dict[str, int]] = field(default_factory=dict)  # boundary -> next boundary -> n
     sessions: int = 1
     events: list[Event] = field(default_factory=list)
+    # The agent's own steps. Kept apart: they contain the calls above rather than sit beside them.
+    steps: dict[str, FailurePoint] = field(default_factory=dict)
+
+    def point(self, boundary: str) -> FailurePoint | None:
+        return self.points.get(boundary) or self.steps.get(boundary)
 
     def busiest(self, n: int | None) -> list[FailurePoint]:
         pts = sorted(self.points.values(), key=lambda p: (-p.count, p.boundary))
@@ -84,6 +89,7 @@ def _kind(e: Event) -> str:
 
 
 def build_graph(events: list[Event]) -> FailurePointGraph:
+    steps = sorted((e for e in events if e.kind == BoundaryKind.STEP.value), key=lambda e: e.ts)
     events = [e for e in events if e.kind not in MAP_KINDS]
     g = FailurePointGraph(events=sorted(events, key=lambda e: e.ts))
     schemas: dict[str, str] = {}
@@ -111,6 +117,10 @@ def build_graph(events: list[Event]) -> FailurePointGraph:
             g.edges.setdefault(prev, {}).setdefault(e.boundary, 0)
             g.edges[prev][e.boundary] += 1
         prev = e.boundary
+        g.sessions = max(g.sessions, e.session)
+    for e in steps:
+        p = g.steps.setdefault(e.boundary, FailurePoint(e.boundary, e.kind))
+        p.calls.append(CallInfo(e.call_index, e.session, e.ts, list(e.tags), None))
         g.sessions = max(g.sessions, e.session)
     # Directories registered with tap(path) are failure points for between-session faults.
     for e in g.events:
