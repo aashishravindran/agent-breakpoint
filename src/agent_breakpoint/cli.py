@@ -36,7 +36,7 @@ def _write_outputs(args: argparse.Namespace, matrix: dict, cfg_path: str) -> Non
 def _gate(matrix: dict, fail_on: list[str] | None) -> int:
     fail = {Grade.parse(g) for g in (fail_on or matrix["gate"]["fail_on"])}
     bad = [c for c in matrix["cells"] if Grade(c["stats"]["worst"]) in fail]
-    return 1 if bad else 0
+    return 1 if bad or matrix["gate"].get("coverage_failed") else 0
 
 
 def cmd_tier(args: argparse.Namespace) -> int:
@@ -120,7 +120,7 @@ def cmd_record(args: argparse.Namespace) -> int:
     from agent_breakpoint.discovery import build_graph
     from agent_breakpoint.onboarding import suggest_invariants
     from agent_breakpoint.runner import Harness
-    from agent_breakpoint.suite import run_tier
+    from agent_breakpoint.suite import measure_coverage, run_tier
 
     cfg = load_config(args.config)
     sc = cfg.scenario(args.scenario)
@@ -133,6 +133,9 @@ def cmd_record(args: argparse.Namespace) -> int:
         for p in graph.busiest(None):
             flag = " (destructive)" if p.destructive else ""
             out.print(f"  {p.boundary:40} {p.count:3} calls{flag}")
+        if args.no_matrix:  # otherwise the matrix below reports it
+            _, coverage = measure_coverage(cfg, sc, base)
+            report.print_coverage({"coverage": coverage}, out)
         suggestions = suggest_invariants(base.trial_dir / "pre-session-snapshot",
                                          base.trial_dir / "sandbox")
         sugg_path = cfg.run_path / "suggested_invariants.py"

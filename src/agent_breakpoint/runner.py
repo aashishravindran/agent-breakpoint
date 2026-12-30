@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +50,7 @@ from agent_breakpoint.proxy.mcp import ENV_MCP_CACHE, HttpMcpProxy, wrap_stdio_c
 from agent_breakpoint.proxy.model import ModelProxy
 from agent_breakpoint.proxy.server import BackgroundServer
 from agent_breakpoint.taps import fs as fs_tap
-from agent_breakpoint.trace import Event, read_trace
+from agent_breakpoint.trace import MAP_KINDS, Event, read_trace
 
 PACKAGE_DIR = Path(agent_breakpoint.__file__).resolve().parent
 
@@ -72,6 +72,7 @@ class TrialResult:
     replay_hits: int = 0
     replay_misses: int = 0
     root_cause: dict[str, Any] | None = None
+    trace: list[Event] = field(default_factory=list)  # events plus the agent's own graph and steps
 
     def view(self, settings: dict[str, Any]) -> TrialView:
         return TrialView(self.events, self.outcome, self.budget_blown, settings)
@@ -295,6 +296,8 @@ class Harness:
         sessions = max(1, scenario.sessions, 1 + len(scenario.later_tasks))
         child_spec = {
             "entrypoint": self.cfg.entrypoint, "seed": scenario.seed,
+            "args": self.cfg.call_args(scenario), "answer": self.cfg.answer,
+            "frameworks": self.cfg.frameworks,
             "python_path": [str((self.cfg.root / p).resolve()) for p in self.cfg.python_path],
             "sandbox": sandbox.to_json(),
         }
@@ -341,7 +344,8 @@ class Harness:
             if timed_out or remaining <= 0:
                 break
 
-        events = read_trace(trial_dir)
+        trace = read_trace(trial_dir)
+        events = [e for e in trace if e.kind not in MAP_KINDS]
         blown = None
         usd = tokens = 0
         for proxy, _ in self.model_proxies:
@@ -357,6 +361,7 @@ class Harness:
             budget_blown=blown,
             replay_hits=sum(e.status == "replayed" for e in events),
             replay_misses=sum(bool(e.detail.get("replay_miss")) for e in events),
+            trace=trace,
         )
         if tr.grade != Grade.TOLERATED and cell is not None:
             from agent_breakpoint.rootcause import explain

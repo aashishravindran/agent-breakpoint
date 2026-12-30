@@ -26,8 +26,8 @@ def _load(ref: str):
     return obj
 
 
-def _call(fn, *args):
-    result = fn(*args)
+def _call(fn, *args, **kwargs):
+    result = fn(*args, **kwargs)
     if inspect.isawaitable(result):
         result = asyncio.run(result)
     return result
@@ -84,7 +84,16 @@ def main(argv: list[str]) -> int:
     session = os.environ.get("AGENT_BREAKPOINT_SESSION", "1")
     out_name = f"outcome-s{session}.json"
     try:
-        result = _call(_load(spec["entrypoint"]), task, sandbox)
+        from agent_breakpoint.frameworks import attach
+
+        attach(spec.get("frameworks", "auto"))  # before the app, and its framework, are imported
+        fn = _load(spec["entrypoint"])
+        if spec.get("args") is not None:  # the app's own function, called as the config says
+            from agent_breakpoint.direct import fill, to_outcome
+
+            result = to_outcome(_call(fn, **fill(spec["args"], task, sandbox)), spec.get("answer"))
+        else:
+            result = _call(fn, task, sandbox)
         if isinstance(result, Outcome):
             outcome = result
         elif isinstance(result, dict):

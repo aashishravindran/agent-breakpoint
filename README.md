@@ -57,7 +57,26 @@ agent-breakpoint record        # baseline run → failure-point graph → first 
 agent-breakpoint quick         # single faults on every boundary, ~3 runs, hard $ cap
 ```
 
-The integration contract is one function:
+**Call your own function directly.** No adapter file, just config:
+
+```yaml
+# agent-breakpoint.yaml
+entrypoint: graph:run_workout          # module:function, already in your app
+args:
+  user_id: test-user
+  goal: "{prompt}"                     # from the scenario
+  checkpoint_dir: "{sandbox}/state"    # keep state in the sandbox so runs don't affect each other
+answer: daily_workout                  # where the answer is in what it returns
+
+scenarios:
+  - name: workout
+    task: {prompt: "Give me today's workout"}
+```
+
+Placeholders are `{prompt}`, `{sandbox}`, `{thread_id}`, `{session}` and `{inputs.NAME}`; a scenario can
+add or override `args`. [examples/toy_coach](examples/toy_coach) is a complete app set up this way.
+
+**Or write an adapter** when starting the agent takes more than one call:
 
 ```python
 from agent_breakpoint import Outcome, Sandbox, Task, tap
@@ -69,7 +88,7 @@ def run(task: Task, sandbox: Sandbox) -> Outcome:
     return Outcome(answer=result["messages"][-1].content, claim=result.get("status"))
 ```
 
-**Zero code beyond that.** The harness starts local proxies and launches your entrypoint in a
+**The agent's logic doesn't change.** The harness starts local proxies and launches your entrypoint in a
 child process, with the model base URL, MCP config and dependency addresses pointed at them.
 Stdio MCP servers are launched by the proxy, which sits on their stdin and stdout. `tap()` is
 inert outside the harness, so it is safe to leave in production code.
@@ -98,7 +117,37 @@ Each fault is a deterministic function of `(seed, boundary, call index)`, so eve
 replays exactly: `agent-breakpoint replay '<cell>'`, or `agent-breakpoint export '<cell>'` to get
 a pytest test. Fault packs are plugins (entry point group `agent_breakpoint.packs`).
 
+## Coverage: what your scenarios don't reach
+
+A fault can only be injected on a path that runs. The harness reads the agent's own graph and
+reports the steps no scenario has reached:
+
+```
+Coverage: 3 of 10 steps reached (30%, LangGraph 0.2.76), from 1 of 2 scenarios.
+Never reached, so not tested: finalize_workout, hiit_worker, iron_worker, ...
+Tools: 1 of 1 offered tools called.
+```
+
+```yaml
+coverage: {min: 0.6, on_low: warn}     # ignore | warn (default) | fail
+```
+
+Coverage adds up over scenarios, and `fail` applies once every scenario in the config has been
+recorded. How much it can say depends on where the graph comes from:
+
+| Source | Applies to | Total known? |
+| --- | --- | --- |
+| Declared | LangGraph 0.2 and 1.x, including nested graphs | Yes: can gate CI |
+| Named with `tap(fn, name="step:plan")` | Any Python code | Only the steps you named |
+| Observed: tools offered but never called | Any agent | No: warns, never fails |
+
+LangGraph's functional API (`@entrypoint`) isn't mapped yet. Other frameworks can be added with a
+small adapter: see [docs/frameworks.md](docs/frameworks.md).
+
 ## State taps
+
+LangGraph checkpointers and stores are tapped automatically, wherever the app uses them. Use
+`tap()` for other state, or to give a checkpointer its own name.
 
 State faults surface later, a step, a resume or a session after they happen, so taps get their
 own hooks:
@@ -186,10 +235,10 @@ On GitHub, the optional Action adds code scanning results (SARIF) and a diff aga
 Each rung is useful on its own:
 
 1. `init`: framework and MCP config detected, files written.
-2. `record`: one normal run becomes a scenario. You get a first matrix of model and MCP faults,
+2. `record`: one normal run becomes a scenario, with a map of the steps it reached. You get a first matrix of model and MCP faults,
    graded by the claim oracle, plus invariants suggested from the end-state diff.
 3. Your own invariants: these turn on the state oracle.
-4. `tap()`: this turns on state faults.
+4. `tap()`: this turns on state faults outside LangGraph, where they're already on.
 5. Safety packs and the CI gate.
 
 It is a dev dependency only. The only import in agent code is the optional `tap()`. Stable
