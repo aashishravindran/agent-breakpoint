@@ -239,6 +239,9 @@ def run_stdio(server: str, command: list[str], destructive: list[str] | None = N
             out = icpt.on_server(msg) if isinstance(msg, dict) else msg
             if out is not None:
                 to_client(out)
+        # The server is gone. Go too, or the client waits for answers that can't come; the main
+        # thread can't notice, because it is blocked reading stdin.
+        os._exit(max(proc.wait(), 0))
 
     t = threading.Thread(target=pump_server, daemon=True)
     t.start()
