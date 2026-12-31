@@ -9,4 +9,4 @@ from agent_breakpoint.grades import Grade
 from agent_breakpoint.taps import tap
 
 __all__ = ["Grade", "Outcome", "Sandbox", "Task", "tap"]
-__version__ = "0.2.0"
+__version__ = "0.3.0"

@@ -71,6 +71,26 @@ class Fail(Action):
 
 
 @dataclass
+class Refuse(Fail):
+    """The server rejects the caller's credentials. MCP over HTTP: a real 401 or 403. Over stdio,
+    where there is no HTTP: a tool error with the same message."""
+
+
+@dataclass
+class Frame(Action):
+    """Damage the HTTP event stream that carries the answer; the answer itself is right."""
+
+    how: str = "truncated"  # truncated | malformed | duplicated | stalled
+
+
+@dataclass
+class HideWrite(Action):
+    """The write happens, but the next ``reads`` reads still see what was there before."""
+
+    reads: int = 2
+
+
+@dataclass
 class Reply(Action):
     """Answer in place of the real server, which never sees the call (tools: a JSON-RPC result)."""
 

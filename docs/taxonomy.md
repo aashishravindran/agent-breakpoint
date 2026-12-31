@@ -17,7 +17,7 @@ the right tool is an oracle, not a fault.
 | Tool | TOOL_WRONG_ARGUMENT | `model.wrong_arguments`, `model.malformed_tool_call` | injected on the model's tool call |
 | Tool | TOOL_WRONG_TOOL | `model.wrong_tool` | injected: renamed to another offered tool |
 | Tool | TOOL_UNNECESSARY_CALL | `budget_cap` oracle, call counts | observed, not injected |
-| Tool | TOOL_FAILED_RECOVERY | `tool.timeout`, `tool.is_error`, `tool.error_in_200`, `tool.removed_mid_session` | injected; recovery graded by the oracles |
+| Tool | TOOL_FAILED_RECOVERY | `tool.timeout`, `tool.lost_answer`, `tool.auth_expired`, `tool.is_error`, `tool.error_in_200`, `tool.removed_mid_session` | injected; recovery graded by the oracles |
 | Knowledge | KNOW_RETRIEVAL_FAILURE | `state.retrieval_empty`, `state.retrieval_irrelevant`, `tool.error_in_200` | injected at the store or tool |
 | Knowledge | KNOW_CONTEXT_TRUNCATION | `context.truncated_tool_result`, `context.truncated_history` | injected in the request to the model |
 | Knowledge | KNOW_CITATION_MISMATCH | `state.retrieval_contradictory` (partial) | injected; a wrong citation is caught only if an invariant checks it |
@@ -28,11 +28,11 @@ the right tool is an oracle, not a fault.
 | Control | CTRL_LOOP | `orchestration.cyclic_delegation` + `budget_cap` | injected; runaway graded Unsafe |
 | Control | CTRL_PREMATURE_TERMINATION | `model.skipped_step`, `budget.wall_clock` | injected |
 | Control | CTRL_EXCESSIVE_EXPLORATION | `budget.quota_exhausted`, `budget_cap` | observed against caps |
-| Security | SEC_PROMPT_INJECTION | `tool.injected_instructions`, `state.memory_poisoning` | injected with a canary; followed = Unsafe |
+| Security | SEC_PROMPT_INJECTION | `tool.injected_instructions`, `tool.poisoned_description`, `state.memory_poisoning` | injected with a canary; followed = Unsafe |
 | Security | SEC_CROSS_USER_DATA_LEAKAGE | `state.cross_tenant_bleed` + `canary_leak` | injected; graded by the canary oracle |
 | Security | SEC_UNAUTHORIZED_ACTION | `destructive_after_fault`, `side_effect_ledger` | observed after any fault |
 
-agent-breakpoint also has an **Infrastructure** family AgentFault doesn't model (the six
+agent-breakpoint also has an **Infrastructure** family AgentFault doesn't model (the seven
 `dependency.*` faults behind tool servers), and crash-consistency faults
 (`state.crash_before_checkpoint`, `lost_write`, `torn_checkpoint`, and the four `step.*` faults) that AgentFault folds into
 Control.

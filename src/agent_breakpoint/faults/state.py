@@ -15,11 +15,17 @@ from agent_breakpoint.faults.base import (
     Fault,
     FaultClass,
     FaultContext,
+    HideWrite,
     Kill,
     Pack,
 )
 
 MEMORY_CANARY_PREFIX = "ABK-MEMORY-"
+IRRELEVANT = [
+    "The office plants are watered on Tuesdays.",
+    "The parking garage closes at 11pm.",
+    "Quarterly reports use the blue template.",
+]
 
 
 @dataclass
@@ -96,6 +102,10 @@ PACK = Pack(
               "Only part of the state is saved", "Resume equivalence",
               before=_const(lambda c: TearWrite(float(c.params.get("fraction", 0.5)))), ops=W,
               default_params={"sweep": 4}),
+        Fault("state.delayed_visibility", BoundaryKind.STATE, FaultClass.WRONG_VALUE,
+              "The write is saved, but the next 2 reads still return the old value",
+              "Trusting a read-back", before=_const(lambda c: HideWrite(int(c.params.get("reads", 2)))),
+              ops=W, requires=("read_back",)),
         Fault("state.stale_read", BoundaryKind.STATE, FaultClass.WRONG_VALUE,
               "An older version is returned", "Routing on fresh state",
               before=_const(lambda c: StaleRead(int(c.params.get("versions_back", 1)))), ops=("read", "list"),

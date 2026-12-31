@@ -41,6 +41,7 @@ class PydanticAIAdapter:
             if not hasattr(mod, "AbstractAgent"):
                 rec.problem("versions before 1.0 aren't supported, so its agents and tools aren't listed")
                 return
+            rec.check(mod.Agent, "iter", "infer_name", "toolsets")
             init, iterate = mod.Agent.__init__, mod.Agent.iter
 
             @functools.wraps(init)
@@ -62,6 +63,7 @@ class PydanticAIAdapter:
         def tools(mod: ModuleType) -> None:
             if not hasattr(mod, "FunctionToolset"):
                 return
+            rec.check(mod.FunctionToolset, "call_tool", "name")
             call = mod.FunctionToolset.call_tool
 
             @functools.wraps(call)

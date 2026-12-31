@@ -115,10 +115,13 @@ class StrandsAdapter:
 
         def orchestrator(cls_name: str) -> Callable[[ModuleType], None]:
             def hook(mod: ModuleType) -> None:
+                rec.check(getattr(mod, cls_name), "_execute_node", "node")
                 _watch_nodes(getattr(mod, cls_name), cls_name.lower(), rec)
             return hook
 
         def repositories(mod: ModuleType) -> None:
+            rec.check(mod.SessionRepository, "list_messages", "session_id", "agent_id")
+            rec.check(mod.SessionRepository, "create_message", "session_id", "agent_id", "session_message")
             hook_subclasses(mod.SessionRepository, lambda cls: hook_class(
                 cls, ("list_messages", "create_message"), _TappedRepository))
 

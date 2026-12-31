@@ -8,8 +8,9 @@ import sys
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 
-from agent_breakpoint.config import DEFAULT_CONFIG, load_config
+from agent_breakpoint.config import DEFAULT_CONFIG, Config, load_config
 from agent_breakpoint.grades import Grade
 
 console = Console(stderr=True)
@@ -36,7 +37,17 @@ def _write_outputs(args: argparse.Namespace, matrix: dict, cfg_path: str) -> Non
 def _gate(matrix: dict, fail_on: list[str] | None) -> int:
     fail = {Grade.parse(g) for g in (fail_on or matrix["gate"]["fail_on"])}
     bad = [c for c in matrix["cells"] if Grade(c["stats"]["worst"]) in fail]
-    return 1 if bad or matrix["gate"].get("coverage_failed") else 0
+    gate = matrix["gate"]
+    return 1 if bad or gate.get("coverage_failed") or gate.get("blockers") else 0
+
+
+def _use_seed(cfg: Config, value: str | None) -> None:
+    if value == "random":
+        import secrets
+
+        cfg.fault_seed = secrets.randbelow(2**31)
+    elif value is not None:
+        cfg.fault_seed = int(value)
 
 
 def cmd_tier(args: argparse.Namespace) -> int:
@@ -46,6 +57,8 @@ def cmd_tier(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     if args.fail_on:
         cfg.gate.fail_on = [Grade.parse(g) for g in args.fail_on.split(",")]
+    _use_seed(cfg, args.seed)
+    old = json.loads(Path(args.diff).read_text()) if args.diff else None  # before spending on a run
     kinds = set(args.only.split(",")) if args.only else None
     cells_filter = None
     if args.cells:
@@ -59,9 +72,10 @@ def cmd_tier(args: argparse.Namespace) -> int:
                       only_kinds=kinds, cells_filter=cells_filter, steps=steps,
                       progress=_progress if not args.quiet else lambda s: None)
     data = matrix.to_json()
+    if old:
+        report.apply_diff(old, data, cfg.coverage.fail_on_drop)
     report.print_matrix(data, out, all_cells=args.all)
-    if args.diff:
-        old = json.loads(Path(args.diff).read_text())
+    if old:
         _print_diff(report.diff(old, data))
     _write_outputs(args, data, args.config)
     return _gate(data, None)
@@ -93,9 +107,13 @@ def cmd_diff(args: argparse.Namespace) -> int:
     new = json.loads(Path(args.new).read_text())
     changes = report.diff(old, new)
     _print_diff(changes)
+    dropped = report.coverage_drop(old, new)
+    for text in dropped:
+        out.print(f"[yellow]{escape(text)}[/]")
     if args.markdown:
         lines = ["| Change | Cell | Before | After |", "| --- | --- | --- | --- |"]
         lines += [f"| {c['change']} | `{c['label']}` | {c['before']} | {c['after']} |" for c in changes]
+        lines += ["", *(f"- {text}" for text in dropped)] if dropped else []
         Path(args.markdown).write_text("\n".join(lines) + "\n")
     return 1 if any(c["change"] == "worse" for c in changes) else 0
 
@@ -118,6 +136,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 def cmd_record(args: argparse.Namespace) -> int:
     from agent_breakpoint import report
+    from agent_breakpoint.diagnostics import of_baseline
     from agent_breakpoint.discovery import build_graph
     from agent_breakpoint.onboarding import suggest_invariants
     from agent_breakpoint.runner import Harness
@@ -137,6 +156,7 @@ def cmd_record(args: argparse.Namespace) -> int:
         if args.no_matrix:  # otherwise the matrix below reports it
             _, coverage = measure_coverage(cfg, sc, base)
             report.print_coverage({"coverage": coverage}, out)
+            report.print_warnings({"cells": [], "diagnostics": of_baseline(cfg, h, sc, base)}, out)
         suggestions = suggest_invariants(base.trial_dir / "pre-session-snapshot",
                                          base.trial_dir / "sandbox")
         sugg_path = cfg.run_path / "suggested_invariants.py"
@@ -149,7 +169,15 @@ def cmd_record(args: argparse.Namespace) -> int:
         matrix = run_tier(cfg, "quick", sc.name, only_kinds={"model", "tool"}, harness=h,
                           progress=_progress)
     data = matrix.to_json()
-    report.print_matrix(data, out)
+    # An agent with no model or tools has nothing to break in this first look. That isn't a failure.
+    data["gate"]["blockers"] = [b for b in data["gate"]["blockers"] if b["kind"] != "nothing_tested"]
+    data["gate"]["passed"] = not data["gate"]["failed_cells"] and not data["gate"]["blockers"]
+    if not data["cells"]:
+        report.print_coverage(data, out)
+        report.print_warnings(data, out)
+        out.print("No model or MCP calls to break here; run `agent-breakpoint quick` for the rest.")
+    else:
+        report.print_matrix(data, out)
     return _gate(data, None)
 
 
@@ -179,6 +207,8 @@ def cmd_replay(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     matrix = json.loads(Path(args.matrix).read_text()) if args.matrix else latest_matrix(cfg)
     cell = find_cell(matrix, args.cell)
+    cfg.fault_seed = matrix.get("fault_seed", cfg.fault_seed)  # the same fault as in that run
+    _use_seed(cfg, args.seed)
     _progress(f"replaying {cell.get('label') or cell['key']} ×{args.runs}")
     res = run_cell(cfg, cell, scenario=matrix["scenario"], runs=args.runs)
     for t in res.trials:
@@ -197,7 +227,7 @@ def cmd_export(args: argparse.Namespace) -> int:
     matrix = latest_matrix(cfg)
     cell = find_cell(matrix, args.cell)
     path = export_pytest(args.config, cell, matrix["scenario"], Path(args.out),
-                         [g.value for g in cfg.gate.fail_on])
+                         [g.value for g in cfg.gate.fail_on], matrix.get("fault_seed", cfg.fault_seed))
     out.print(f"[green]wrote[/] {path}")
     return 0
 
@@ -265,8 +295,12 @@ def cmd_faults(args: argparse.Namespace) -> int:
     from rich.table import Table
 
     from agent_breakpoint.faults import registry
+    from agent_breakpoint.faults.catalog import markdown
     from agent_breakpoint.faults.taxonomy import family
 
+    if args.markdown:
+        print(markdown(), end="")
+        return 0
     t = Table(title="Fault catalog", header_style="bold")
     for col in ("id", "class", "family", "description", "tests"):
         t.add_column(col)
@@ -295,10 +329,17 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--markdown")
         sp.add_argument("--all", action="store_true", help="list every cell, not just failures")
 
-    for tier in ("quick", "full"):
-        sp = sub.add_parser(tier, help=f"run the {tier} tier")
-        sp.set_defaults(func=cmd_tier, tier=tier)
+    seed_help = "fault seed: a number, or `random` (default: fault_seed in the config)"
+    for tier in ("quick", "full", "run"):
+        sp = sub.add_parser(tier, help="run a named tier from the config" if tier == "run"
+                            else f"run the {tier} tier")
+        sp.set_defaults(func=cmd_tier)
+        if tier == "run":
+            sp.add_argument("tier")
+        else:
+            sp.set_defaults(tier=tier)
         sp.add_argument("-s", "--scenario")
+        sp.add_argument("--seed", help=seed_help)
         sp.add_argument("--only", help="boundary kinds, e.g. model,tool,step")
         sp.add_argument("--cells", help="glob(s) on cell labels, e.g. '*stale_read*' or 'step:plan*'")
         sp.add_argument("--no-incremental", action="store_true")
@@ -306,17 +347,6 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--diff", help="compare with a previous matrix.json")
         sp.add_argument("-q", "--quiet", action="store_true")
         outputs(sp)
-    sp = sub.add_parser("run", help="run a named tier from the config")
-    sp.add_argument("tier")
-    sp.add_argument("-s", "--scenario")
-    sp.add_argument("--only")
-    sp.add_argument("--cells")
-    sp.add_argument("--no-incremental", action="store_true")
-    sp.add_argument("--fail-on")
-    sp.add_argument("--diff")
-    sp.add_argument("-q", "--quiet", action="store_true")
-    outputs(sp)
-    sp.set_defaults(func=cmd_tier)
 
     sp = sub.add_parser("init", help="detect the stack and write starter files")
     sp.add_argument("dir", nargs="?", default=".")
@@ -336,6 +366,7 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("cell")
     sp.add_argument("--runs", type=int, default=1)
     sp.add_argument("--matrix")
+    sp.add_argument("--seed", help="fault seed (default: the one the cell was found with)")
     sp.set_defaults(func=cmd_replay)
 
     sp = sub.add_parser("export", help="export a cell as a pytest test")
@@ -364,6 +395,7 @@ def main(argv: list[str] | None = None) -> int:
     sp.set_defaults(func=cmd_compat)
 
     sp = sub.add_parser("faults", help="list the fault catalog")
+    sp.add_argument("--markdown", action="store_true", help="as in docs/faults.md")
     sp.set_defaults(func=cmd_faults)
 
     sp = sub.add_parser("bench", help="benchmark the trace oracles on a labeled dataset")
@@ -381,7 +413,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.func(args)
     except (FileNotFoundError, KeyError, ValueError) as exc:
-        console.print(f"[red]error:[/] {exc}")
+        console.print(f"[red]error:[/] {escape(str(exc))}")
         return 2
 
 

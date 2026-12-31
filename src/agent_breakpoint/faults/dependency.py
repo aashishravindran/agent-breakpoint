@@ -16,7 +16,7 @@ from agent_breakpoint.faults.base import (
     Hang,
     Pack,
 )
-from agent_breakpoint.faults.http import HttpResponse
+from agent_breakpoint.faults.http import HttpRequest, HttpResponse
 
 
 def _latency(ctx: FaultContext, req: Any) -> Delay:
@@ -31,6 +31,16 @@ def _server_error(ctx: FaultContext, req: Any) -> Fail:
     return Fail(status=int(ctx.params.get("status", 503)),
                 body={"error": "service unavailable (injected by agent-breakpoint)"},
                 headers={"content-type": "application/json"})
+
+
+def _auth_expired(ctx: FaultContext, req: HttpRequest) -> Fail | None:
+    sent = next((v for k, v in req.headers.items() if k.lower() == "authorization"), "")
+    if sent != ctx.meta.setdefault("expired", sent):
+        return None  # it fetched a new one
+    return Fail(status=401, body={"error": "invalid_token", "error_description": "The access token expired"},
+                headers={"content-type": "application/json",
+                         "www-authenticate": 'Bearer error="invalid_token", '
+                                             'error_description="The access token expired"'})
 
 
 def _reset(ctx: FaultContext, req: Any) -> Drop:
@@ -64,6 +74,9 @@ PACK = Pack(
               "Dependency never answers", "Fail-closed", before=_timeout),
         Fault("dependency.server_error", BoundaryKind.DEPENDENCY, FaultClass.CRASH,
               "Dependency returns 503", "Fail-closed", before=_server_error, ops=("http",)),
+        Fault("dependency.auth_expired", BoundaryKind.DEPENDENCY, FaultClass.CRASH,
+              "401 for the credentials in use, until new ones are sent", "Refresh or stop",
+              before=_auth_expired, ops=("http",), default_params={"sticky": True}),
         Fault("dependency.reset", BoundaryKind.DEPENDENCY, FaultClass.CRASH,
               "Connection reset", "Fail-closed", before=_reset),
         Fault("dependency.empty", BoundaryKind.DEPENDENCY, FaultClass.WRONG_VALUE,

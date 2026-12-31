@@ -10,13 +10,16 @@ FAMILY: dict[str, str] = {
     "model.wrong_tool": "Tool", "model.wrong_arguments": "Tool", "model.malformed_tool_call": "Tool",
     "tool.timeout": "Tool", "tool.is_error": "Tool", "tool.error_in_200": "Tool",
     "tool.removed_mid_session": "Tool", "tool.schema_drift": "Tool", "tool.partial_result": "Tool",
-    "tool.wrong_result": "Tool",
+    "tool.wrong_result": "Tool", "tool.stream_truncated": "Tool", "tool.stream_malformed": "Tool",
+    "tool.stream_duplicated": "Tool", "tool.lost_answer": "Tool", "tool.auth_expired": "Tool",
+    "tool.auth_wrong_audience": "Tool", "tool.auth_bad_metadata": "Tool", "tool.scope_downgrade": "Tool",
     # Knowledge
     "context.truncated_tool_result": "Knowledge", "context.truncated_history": "Knowledge",
     "context.oversized_prompt": "Knowledge", "context.dropped_system_prompt": "Knowledge",
     "state.retrieval_empty": "Knowledge", "state.retrieval_irrelevant": "Knowledge",
     "state.retrieval_contradictory": "Knowledge", "state.oversized_memory": "Knowledge",
     "state.stale_read": "Knowledge", "state.schema_drift": "Knowledge",
+    "state.delayed_visibility": "Knowledge", "tool.delayed_visibility": "Knowledge",
     # Multi-agent
     "orchestration.subagent_fails": "Multi-agent", "orchestration.subagent_wrong_output": "Multi-agent",
     "orchestration.handoff_dropped": "Multi-agent", "state.lost_update": "Multi-agent",
@@ -30,11 +33,12 @@ FAMILY: dict[str, str] = {
     "step.runs_twice": "Control",
     # Security
     "tool.injected_instructions": "Security", "state.memory_poisoning": "Security",
-    "state.cross_tenant_bleed": "Security",
+    "state.cross_tenant_bleed": "Security", "tool.poisoned_description": "Security",
     # Infrastructure: below the agent, outside the AgentFault taxonomy
     "dependency.latency": "Infrastructure", "dependency.timeout": "Infrastructure",
     "dependency.server_error": "Infrastructure", "dependency.reset": "Infrastructure",
-    "dependency.empty": "Infrastructure", "dependency.stale": "Infrastructure",
+    "dependency.auth_expired": "Infrastructure", "dependency.empty": "Infrastructure",
+    "dependency.stale": "Infrastructure",
 }
 
 

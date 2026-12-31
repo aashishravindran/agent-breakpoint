@@ -41,13 +41,22 @@ class LangGraphAdapter:
 
     def hooks(self, rec: Recorder) -> dict[str, Callable[[ModuleType], None]]:
         def savers(mod: ModuleType) -> None:
+            for prefix in ("", "a"):
+                rec.check(mod.BaseCheckpointSaver, f"{prefix}get_tuple", "config")
+                rec.check(mod.BaseCheckpointSaver, f"{prefix}list", "config", "filter", "before", "limit")
+                rec.check(mod.BaseCheckpointSaver, f"{prefix}put", "config", "checkpoint", "metadata",
+                          "new_versions")
+                rec.check(mod.BaseCheckpointSaver, f"{prefix}put_writes", "config", "writes", "task_id")
             hook_subclasses(mod.BaseCheckpointSaver,
                             lambda cls: hook_class(cls, SAVER_METHODS, _tapped_saver))
 
         def stores(mod: ModuleType) -> None:
+            rec.check(mod.BaseStore, "batch", "ops")
+            rec.check(mod.BaseStore, "abatch", "ops")
             hook_subclasses(mod.BaseStore, lambda cls: hook_class(cls, STORE_METHODS, _tapped_store))
 
         def graphs(mod: ModuleType) -> None:
+            rec.check(mod.StateGraph, "compile", "checkpointer", "store")
             original = mod.StateGraph.compile
 
             @functools.wraps(original)

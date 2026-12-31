@@ -56,6 +56,7 @@ class OpenAIAgentsAdapter:
         built: list[Any] = []  # agents not reported yet: their tools may still be added
 
         def tools(mod: ModuleType) -> None:
+            rec.check(mod, "function_tool", "func", "name_override")
             original = mod.function_tool
 
             @functools.wraps(original)
@@ -69,6 +70,7 @@ class OpenAIAgentsAdapter:
             mod.function_tool = function_tool
 
         def agents(mod: ModuleType) -> None:
+            rec.check(mod.Agent, "__post_init__")
             original = mod.Agent.__post_init__
 
             @functools.wraps(original)
@@ -79,11 +81,17 @@ class OpenAIAgentsAdapter:
             mod.Agent.__post_init__ = __post_init__
 
         def sessions(mod: ModuleType) -> None:
+            rec.check(mod.SessionABC, "get_items")
+            rec.check(mod.SessionABC, "add_items", "items")
             hook_subclasses(mod.SessionABC, _hook_session)
 
         def runner(mod: ModuleType) -> None:
             from agents.lifecycle import RunHooks  # type: ignore[import-not-found]
 
+            rec.check(mod.AgentRunner, "run", "hooks", "session")
+            rec.check(mod.AgentRunner, "run_streamed", "hooks", "session")
+            rec.check(RunHooks, "on_agent_start", "context", "agent")
+            rec.check(RunHooks, "on_tool_start", "context", "agent", "tool")
             watch = _watcher(RunHooks, rec)
 
             def prepare(args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:

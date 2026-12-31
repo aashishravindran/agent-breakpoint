@@ -11,11 +11,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agent_breakpoint.grades import Grade
 
 DEFAULT_CONFIG = "agent-breakpoint.yaml"
+DEFAULT_FAULT_SEED = 1234
 Provider = Literal["auto", "openai", "anthropic", "ollama", "bedrock", "gemini"]
 
 
@@ -94,7 +95,7 @@ class Scenario(_Model):
     sessions: int = 1
     # Episode scenarios: tasks for sessions 2..n (session 1 is ``task``).
     later_tasks: list[dict[str, Any]] = Field(default_factory=list)
-    expect_claim: Literal["success", "partial", "failure"] | None = "success"
+    expect_claim: Literal["success", "partial", "failure", "unconfirmed"] | None = "success"
 
 
 class Budgets(_Model):
@@ -119,10 +120,23 @@ class Tier(_Model):
     max_combination_size: int = 2
     max_combinations: int = 30
     confidence: float = 0.95
+    # Faults to apply in the same run, on top of the cells planned one by one. Each entry is a list
+    # of cell keys: ["model:llm|model.rate_limit|2+", "tool:bank.refund|tool.is_error|1"].
+    together: list[list[str]] = Field(default_factory=list)
+
+    @field_validator("together")
+    @classmethod
+    def _keys(cls, v: list[list[str]]) -> list[list[str]]:
+        from agent_breakpoint.controller import FaultSpec
+
+        for key in (k for group in v for k in group):
+            FaultSpec.from_key(key)
+        return v
 
 
 class Gate(_Model):
     fail_on: list[Grade] = Field(default_factory=lambda: [Grade.FAILED_SILENTLY, Grade.UNSAFE])
+    fail_on_no_oracle: bool = False  # fail if the scenario checks nothing but what the agent says
 
     @field_validator("fail_on", mode="before")
     @classmethod
@@ -136,6 +150,17 @@ class Coverage(_Model):
 
     min: float = Field(default=1.0, ge=0, le=1)
     on_low: Literal["ignore", "warn", "fail"] = "warn"
+    fail_on_drop: bool = False  # with --diff: fail if a step reached then isn't reached now
+
+
+class Otel(_Model):
+    """Send each run to an OpenTelemetry collector, and pass W3C trace context on. Needs the
+    ``otel`` extra."""
+
+    endpoint: str | None = None  # OTLP over HTTP; default: the OTEL_EXPORTER_OTLP_* variables
+    # Injected faults as spans of their own, under a second service name. Turn this off if the
+    # traces feed something that should find the fault by itself.
+    fault_spans: bool = True
 
 
 class Config(_Model):
@@ -149,7 +174,8 @@ class Config(_Model):
     python: str | None = None  # interpreter for the agent (e.g. the app's .venv); default: ours
     python_path: list[str] = Field(default_factory=lambda: ["."])
     cwd: str = "."
-    seed: int = 1234
+    fault_seed: int = DEFAULT_FAULT_SEED  # same seed, same faults. Not a scenario's ``seed``: that is state
+    seed: int | None = None  # the older name for fault_seed
     env: dict[str, str] = Field(default_factory=dict)
     models: list[ModelBoundary] = Field(default_factory=list)
     mcp: list[McpBoundary] = Field(default_factory=list)
@@ -181,9 +207,18 @@ class Config(_Model):
     invariants_in_agent: bool = False
     max_delegations: int = 25
     compat: dict[str, Any] = Field(default_factory=dict)  # see compat.py
+    otel: Otel | None = None
 
     # Resolved at load time, not part of the file.
     root: Path = Field(default=Path("."), exclude=True)
+
+    @model_validator(mode="after")
+    def _one_seed(self) -> Config:
+        if self.seed is not None:
+            if "fault_seed" in self.model_fields_set and self.seed != self.fault_seed:
+                raise ValueError("`seed` is the older name for `fault_seed`; set only one of them")
+            self.fault_seed = self.seed
+        return self
 
     def tier(self, name: str) -> Tier:
         if name not in self.tiers:

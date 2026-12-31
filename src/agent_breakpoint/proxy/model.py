@@ -143,6 +143,7 @@ class ModelProxy:
         self._lock = threading.Lock()
         self._client: httpx.AsyncClient | None = None
         self._signer = None
+        self.tracing: Any = None  # see telemetry.Telemetry
 
     # Called by the runner before each trial.
     def begin_trial(self, controller: Controller, record_path: Path | None) -> None:
@@ -193,7 +194,9 @@ class ModelProxy:
             if d.fault.before is None:
                 continue
             out = d.fault.before(d.ctx, req)
-            if isinstance(out, HttpRequest):
+            if out is None or (isinstance(out, HttpRequest) and out.body == req.body):
+                ev.no_effect.append(d.fault.id)
+            elif isinstance(out, HttpRequest):
                 req = out
             elif isinstance(out, Kill):
                 sig = d.ctx.meta.pop("signal", signal.SIGKILL)
@@ -219,6 +222,8 @@ class ModelProxy:
             else:
                 ev.detail["replay_miss"] = True
         if resp is None:
+            if self.tracing:
+                req.headers, ev.detail["span"] = self.tracing.outbound(req.headers)
             try:
                 resp = await self._forward(req, provider)
             except httpx.HTTPError as exc:
@@ -237,7 +242,9 @@ class ModelProxy:
             if d.fault.after is None:
                 continue
             out = d.fault.after(d.ctx, req, resp)
-            if isinstance(out, HttpResponse):
+            if out is None or (isinstance(out, HttpResponse) and out.body == resp.body):
+                ev.no_effect.append(d.fault.id)
+            elif isinstance(out, HttpResponse):
                 resp = out
             elif isinstance(out, Action):
                 ev.status = status_of(out)

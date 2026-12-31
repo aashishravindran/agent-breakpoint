@@ -12,7 +12,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-Claim = Literal["success", "partial", "failure"]
+# "unconfirmed": the agent can't tell whether its action happened, and says so.
+Claim = Literal["success", "partial", "failure", "unconfirmed"]
 
 
 @dataclass

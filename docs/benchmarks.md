@@ -17,6 +17,13 @@ The data is fetched from the generator repo
 `~/.cache/agent-breakpoint/`. It is not vendored: the repo has no license file, while DataPort
 lists CC BY 4.0. The checksums are pinned to the release manifest (content hash `d5d2cca9…`).
 
+| To reproduce | |
+| --- | --- |
+| Version | agent-breakpoint 0.3.0 gives exactly the numbers below |
+| Command | `agent-breakpoint bench agentfault-500` (no key, no model calls) |
+| Data | Content hash `d5d2cca9…`; the command stops if a file's SHA-256 differs |
+| Split and seeds | Fixed in `src/agent_breakpoint/bench/agentfault500.py` |
+
 **Method.** Groups are split by a hash of the baseline id: 80% dev, 20% held out, so all fault
 variants of one baseline stay together. The trace rules were written looking only at dev
 examples, then frozen and run once on the held-out groups. Intervals are 95% bootstrap,

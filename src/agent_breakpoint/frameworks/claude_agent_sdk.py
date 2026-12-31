@@ -73,6 +73,8 @@ class ClaudeAgentSDKAdapter:
                 rec.problem(f"couldn't read the agent's options: {exc!r}")
 
         def package(mod: ModuleType) -> None:
+            rec.check(mod.SdkMcpTool, "__init__", "name", "handler")
+            rec.check(mod, "create_sdk_mcp_server", "name", "version", "tools")
             init, create = mod.SdkMcpTool.__init__, mod.create_sdk_mcp_server
 
             @functools.wraps(init)
@@ -97,6 +99,7 @@ class ClaudeAgentSDKAdapter:
             mod.create_sdk_mcp_server = create_sdk_mcp_server
 
         def one_shot(mod: ModuleType) -> None:
+            rec.check(mod.InternalClient, "process_query", "options")
             process = mod.InternalClient.process_query
 
             @functools.wraps(process)
@@ -107,6 +110,7 @@ class ClaudeAgentSDKAdapter:
             mod.InternalClient.process_query = process_query
 
         def session(mod: ModuleType) -> None:
+            rec.check(mod.ClaudeSDKClient, "connect")
             connect = mod.ClaudeSDKClient.connect
 
             @functools.wraps(connect)
@@ -117,6 +121,7 @@ class ClaudeAgentSDKAdapter:
             mod.ClaudeSDKClient.connect = connecting
 
         def messages(mod: ModuleType) -> None:
+            rec.check(mod, "parse_message", "data")
             parse = mod.parse_message
 
             @functools.wraps(parse)

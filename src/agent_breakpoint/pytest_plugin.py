@@ -47,6 +47,9 @@ class AgentBreakpoint:
 
     def assert_no(self, matrix: dict[str, Any], *grades: str | Grade) -> None:
         grades = grades or tuple(self.cfg.gate.fail_on)
+        for b in matrix["gate"].get("blockers", []):
+            if b["kind"] == "nothing_tested":
+                pytest.fail(b["message"], pytrace=False)
         bad = self.cells_with(matrix, *grades)
         if bad:
             lines = []

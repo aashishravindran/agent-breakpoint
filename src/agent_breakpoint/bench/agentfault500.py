@@ -107,7 +107,7 @@ def score(data_dir: Path) -> list[Row]:
             paired = divergences(steps, to_steps(base[group]))[:3]
         rows.append(Row(
             group, rec.get("fault_type", "clean").split("_")[0] if injected else "clean", injected,
-            claim_score={"success": 0.0, "partial": 0.5, "failure": 1.0}[claim],
+            claim_score={"success": 0.0, "partial": 0.5, "unconfirmed": 0.5, "failure": 1.0}[claim],
             trace_score=sus[0].score if sus else 0.0,
             truth={s["step_index"] for s in rec["steps"] if s.get("is_root_cause")},
             unpaired_top=top_k(sus, 3), paired_top=paired))

@@ -28,7 +28,8 @@ def build_server(config_path: str):
     server = MCPServer("agent-breakpoint", instructions=(
         "Fault-injection test harness for the agent in this repo. run_quick breaks the agent's "
         "model, tools and state one fault at a time and grades each: tolerated, degraded, "
-        "failed loudly, failed silently, unsafe. Fix silent and unsafe cells first."))
+        "failed loudly, failed silently, unsafe. Fix silent and unsafe cells first. `not_triggered` "
+        "means the fault never took effect: that is not a pass."))
 
     def latest() -> dict[str, Any]:
         p = cfg.run_path / "latest.json"
@@ -55,8 +56,9 @@ def build_server(config_path: str):
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
     def run_quick(scenario: str | None = None) -> dict[str, Any]:
-        """Run the quick tier (single faults, few runs, capped cost) and return failing cells."""
-        from agent_breakpoint.report import summary_line
+        """Run the quick tier (single faults, few runs, capped cost) and return failing cells, plus
+        warnings about anything that was not really tested."""
+        from agent_breakpoint.report import summary_line, warnings
         from agent_breakpoint.suite import run_tier
 
         name = scenario_name(scenario)
@@ -64,7 +66,8 @@ def build_server(config_path: str):
             matrix = run_tier(load_config(cfg_path), "quick", name).to_json()
         fail = [Grade(g) for g in matrix["gate"]["fail_on"]]
         bad = [brief(c) for c in matrix["cells"] if Grade(c["stats"]["worst"]) in fail]
-        return {"summary": summary_line(matrix), "failing": bad, "run_dir": matrix["run_dir"]}
+        return {"summary": summary_line(matrix), "failing": bad, "run_dir": matrix["run_dir"],
+                "warnings": [text for _, text in warnings(matrix)]}
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
     def get_matrix(only_failures: bool = True) -> dict[str, Any]:
@@ -99,7 +102,7 @@ def build_server(config_path: str):
         m = latest()
         c = find_cell(m, cell)
         with lock:
-            res = run_cell(load_config(cfg_path), c, scenario=m["scenario"])
+            res = run_cell(load_config(cfg_path), c, scenario=m["scenario"], fault_seed=m.get("fault_seed"))
         return {"before": c["stats"]["worst"], "after": res.worst.value, "reasons": res.reasons()}
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))

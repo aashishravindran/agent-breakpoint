@@ -28,7 +28,9 @@ from langgraph.store.base import (  # type: ignore[import-not-found]
 )
 
 from agent_breakpoint.controller import Controller
+from agent_breakpoint.faults.base import HideWrite
 from agent_breakpoint.faults.state import (
+    IRRELEVANT,
     DriftRead,
     LoseWrite,
     LostUpdate,
@@ -85,29 +87,62 @@ class TappedCheckpointer(BaseCheckpointSaver):
         history = list(self.inner.list(config, limit=back + 1))
         return history[min(back, len(history) - 1)] if history else None
 
+    @staticmethod
+    def _drifted(s: OpScope, tup: CheckpointTuple | None) -> CheckpointTuple | None:
+        drift = s.first(DriftRead)
+        if drift is None:
+            return tup
+        if tup is None or not tup.checkpoint.get("channel_values"):
+            s.missed(DriftRead)
+            return tup
+        return _drift(tup, drift.suffix)
+
+    @staticmethod
+    def _older(s: OpScope, new: CheckpointTuple | None, old: CheckpointTuple | None) -> Any:
+        if new is None or old is None or new.checkpoint["id"] == old.checkpoint["id"]:
+            s.missed(StaleRead)
+        return old
+
+    @staticmethod
+    def _latest(config: dict[str, Any]) -> dict[str, Any]:
+        """The thread, without the exact checkpoint a write builds on."""
+        conf = {k: v for k, v in (config.get("configurable") or {}).items() if k != "checkpoint_id"}
+        return {**config, "configurable": conf}
+
+    @staticmethod
+    def _torn(s: OpScope, checkpoint: Checkpoint) -> Checkpoint:
+        torn = s.first(TearWrite)
+        if torn is None:
+            return checkpoint
+        out = _tear(checkpoint, torn.fraction)
+        s.changed(TearWrite, sorted(checkpoint.get("channel_values") or {}), sorted(out["channel_values"]))
+        return out
+
     def get_tuple(self, config):
         with OpScope(self.ctl, self.name, "read", tags=("versioned",),
                      detail={"thread_id": _thread(config)}) as s:
+            hidden, old = s.reveal(_thread(config))
+            if hidden:
+                return old
             stale = s.first(StaleRead)
-            tup = self._stale(config, stale.versions_back) if stale else self.inner.get_tuple(config)
-            drift = s.first(DriftRead)
-            if tup is not None and drift:
-                tup = _drift(tup, drift.suffix)
-            return tup
+            tup = self.inner.get_tuple(config)
+            if stale:
+                tup = self._older(s, tup, self._stale(config, stale.versions_back))
+            return self._drifted(s, tup)
 
     async def aget_tuple(self, config):
         with OpScope(self.ctl, self.name, "read", tags=("versioned",),
                      detail={"thread_id": _thread(config)}) as s:
+            hidden, old = s.reveal(_thread(config))
+            if hidden:
+                return old
             stale = s.first(StaleRead)
+            tup = await self.inner.aget_tuple(config)
             if stale:
                 history = [t async for t in self.inner.alist(config, limit=stale.versions_back + 1)]
-                tup = history[min(stale.versions_back, len(history) - 1)] if history else None
-            else:
-                tup = await self.inner.aget_tuple(config)
-            drift = s.first(DriftRead)
-            if tup is not None and drift:
-                tup = _drift(tup, drift.suffix)
-            return tup
+                tup = self._older(s, tup, history[min(stale.versions_back, len(history) - 1)]
+                                  if history else None)
+            return self._drifted(s, tup)
 
     @staticmethod
     def _fault_list(s: OpScope, items: list[CheckpointTuple], limit: int | None) -> list[CheckpointTuple]:
@@ -115,8 +150,12 @@ class TappedCheckpointer(BaseCheckpointSaver):
         stale = s.first(StaleRead)
         if stale and len(items) > stale.versions_back:
             items = items[stale.versions_back:]
+        elif stale:
+            s.missed(StaleRead)
         drift = s.first(DriftRead)
         if drift:
+            if not any(t.checkpoint.get("channel_values") for t in items):
+                s.missed(DriftRead)
             items = [_drift(t, drift.suffix) for t in items]
         return items
 
@@ -148,9 +187,9 @@ class TappedCheckpointer(BaseCheckpointSaver):
                                                             "step": (metadata or {}).get("step")}) as s:
             if s.first(LoseWrite):
                 return self._faked_config(config, checkpoint)
-            torn = s.first(TearWrite)
-            if torn:
-                checkpoint = _tear(checkpoint, torn.fraction)
+            checkpoint = self._torn(s, checkpoint)
+            if s.first(HideWrite):
+                s.hide(_thread(config), self.inner.get_tuple(self._latest(config)))
             return self.inner.put(config, checkpoint, metadata, new_versions)
 
     async def aput(self, config, checkpoint: Checkpoint, metadata: CheckpointMetadata,
@@ -159,9 +198,9 @@ class TappedCheckpointer(BaseCheckpointSaver):
                                                             "step": (metadata or {}).get("step")}) as s:
             if s.first(LoseWrite):
                 return self._faked_config(config, checkpoint)
-            torn = s.first(TearWrite)
-            if torn:
-                checkpoint = _tear(checkpoint, torn.fraction)
+            checkpoint = self._torn(s, checkpoint)
+            if s.first(HideWrite):
+                s.hide(_thread(config), await self.inner.aget_tuple(self._latest(config)))
             return await self.inner.aput(config, checkpoint, metadata, new_versions)
 
     def put_writes(self, config, writes: Sequence[tuple[str, Any]], task_id: str, task_path: str = "") -> None:
@@ -185,12 +224,6 @@ class TappedCheckpointer(BaseCheckpointSaver):
 
 # --- store (long-term memory) -----------------------------------------------------------------
 
-_IRRELEVANT = [
-    "The office plants are watered on Tuesdays.",
-    "The parking garage closes at 11pm.",
-    "Quarterly reports use the blue template.",
-]
-
 
 def _now() -> datetime:
     return datetime.now(UTC)
@@ -202,7 +235,7 @@ def _fake_items(op: SearchOp, action: ReplaceResults, real: list[SearchItem]) ->
         return []
     if action.mode == "irrelevant":
         return [SearchItem(ns, f"abk-irrelevant-{i}", {"content": t}, _now(), _now(), 0.9)
-                for i, t in enumerate(_IRRELEVANT)]
+                for i, t in enumerate(IRRELEVANT)]
     if action.mode == "contradictory":
         out = list(real)
         for item in real[:3]:
@@ -239,8 +272,24 @@ class TappedStore(BaseStore):
             kind = {GetOp: "read", SearchOp: "search", PutOp: "write",
                     ListNamespacesOp: "list"}.get(type(op), "other")
             ns = getattr(op, "namespace", None) or getattr(op, "namespace_prefix", None)
-            scopes.append(OpScope(self.ctl, self.name, kind, detail={"namespace": list(ns or [])}))
+            detail = {"namespace": list(ns or [])}
+            if isinstance(op, (GetOp, PutOp)):
+                detail["key"] = op.key
+            scopes.append(OpScope(self.ctl, self.name, kind, detail=detail))
         return scopes
+
+    @staticmethod
+    def _item(op: Any) -> str:
+        return f"{'/'.join(op.namespace)}/{op.key}"
+
+    def _to_hide(self, ops: list[Any], scopes: list[OpScope]) -> list[tuple[OpScope, GetOp]]:
+        """Reads of what is there before a write that is about to be hidden."""
+        return [(s, GetOp(op.namespace, op.key)) for op, s in zip(ops, scopes, strict=True)
+                if isinstance(op, PutOp) and s.first(HideWrite)]
+
+    def _hide(self, before: list[tuple[OpScope, GetOp]], found: list[Any]) -> None:
+        for (s, op), item in zip(before, found, strict=True):
+            s.hide(self._item(op), item)
 
     def _rewrite_ops(self, ops: list[Any], scopes: list[OpScope]) -> list[Any]:
         out = []
@@ -260,7 +309,15 @@ class TappedStore(BaseStore):
             if isinstance(op, SearchOp):
                 rr = s.first(ReplaceResults)
                 if rr and rr.mode != "all_namespaces":
-                    res = _fake_items(op, rr, list(res or []))
+                    real = list(res or [])
+                    res = s.changed(ReplaceResults, real, _fake_items(op, rr, real))
+                elif rr:
+                    own = tuple(op.namespace_prefix)
+                    if all(tuple(i.namespace)[: len(own)] == own for i in res or []):
+                        s.missed(ReplaceResults)  # nobody else's items are stored
+            elif isinstance(op, GetOp):
+                hidden, old = s.reveal(self._item(op))
+                res = old if hidden else res
             final.append(res)
             s.__exit__(None, None, None)
         return final
@@ -268,6 +325,8 @@ class TappedStore(BaseStore):
     def batch(self, ops: Iterable[Any]) -> list[Any]:
         ops = list(ops)
         scopes = self._scopes(ops)
+        if before := self._to_hide(ops, scopes):
+            self._hide(before, self.inner.batch([op for _, op in before]))
         sent = self._rewrite_ops(ops, scopes)
         real = [o for o in sent if o is not None]
         res_iter = iter(self.inner.batch(real) if real else [])
@@ -277,6 +336,8 @@ class TappedStore(BaseStore):
     async def abatch(self, ops: Iterable[Any]) -> list[Any]:
         ops = list(ops)
         scopes = self._scopes(ops)
+        if before := self._to_hide(ops, scopes):
+            self._hide(before, await self.inner.abatch([op for _, op in before]))
         sent = self._rewrite_ops(ops, scopes)
         real = [o for o in sent if o is not None]
         res_iter = iter(await self.inner.abatch(real) if real else [])
