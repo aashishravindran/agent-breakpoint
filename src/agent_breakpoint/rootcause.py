@@ -212,7 +212,7 @@ def steps_from_events(events: list[Event]) -> list[Step]:
                 "state": "state", "orchestration": "handoff"}.get(e.kind, e.kind)
         out.append(Step(i, kind, actor=e.boundary, tool=e.tool, status=e.status,
                         input=e.req_hash, output=e.detail.get("result_hash") or e.detail.get("http_status"),
-                        meta={"boundary": e.boundary, "call": e.call_index, "faults": e.faults}))
+                        meta={"boundary": e.boundary, "call": e.call_index}))  # not which was broken
     return out
 
 
@@ -225,7 +225,9 @@ def explain(events: list[Event], baseline: list[Event] | None) -> dict[str, Any]
         s = by_index.get(i) if i is not None else None
         return f"{s.meta['boundary']} call {s.meta['call']}" if s else None
 
-    fault = next((s for s in steps if s.meta.get("faults")), None)
+    calls = [e for e in events if e.call_index > 0]
+    hit = next((i for i, e in enumerate(calls, 1) if set(e.faults) - set(e.no_effect)), None)
+    fault = by_index.get(hit) if hit else None
     info: dict[str, Any] = {"fault_at": label(fault.index) if fault else None}
     if baseline is not None:
         base = steps_from_events(baseline)

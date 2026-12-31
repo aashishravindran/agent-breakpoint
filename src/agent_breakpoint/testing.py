@@ -53,8 +53,10 @@ def latest_matrix(cfg: Config) -> dict[str, Any]:
 
 
 def run_cell(cfg: Config, cell: Cell | dict[str, Any], *, scenario: str | None = None,
-             runs: int = 1, harness: Harness | None = None) -> CellRun:
+             runs: int = 1, harness: Harness | None = None, fault_seed: int | None = None) -> CellRun:
     """Record a fresh baseline (so replay reflects the current code), then run the cell."""
+    if fault_seed is not None:
+        cfg.fault_seed = fault_seed
     if isinstance(cell, dict):
         cell = Cell.from_json(cell)
     sc = cfg.scenario(scenario)
@@ -76,7 +78,7 @@ def _slug(text: str) -> str:
 
 
 def export_pytest(config_path: str | Path, cell: dict[str, Any], scenario: str, dest: Path,
-                  fail_on: list[str]) -> Path:
+                  fail_on: list[str], fault_seed: int | None = None) -> Path:
     name = _slug(cell.get("label") or cell["key"])
     payload = {k: cell[k] for k in ("key", "faults", "replay_until", "fingerprint", "label")}
     src = f'''"""Regression test exported by agent-breakpoint for cell:
@@ -92,12 +94,14 @@ from agent_breakpoint.testing import run_cell
 
 CONFIG = {json.dumps(str(Path(config_path).resolve()))}
 SCENARIO = {json.dumps(scenario)}
+FAULT_SEED = {fault_seed!r}
 FAIL_ON = {{Grade(g) for g in {json.dumps(fail_on)}}}
 CELL = json.loads({json.dumps(json.dumps(payload))})
 
 
 def test_{name}():
-    result = run_cell(load_config(CONFIG), CELL, scenario=SCENARIO)
+    result = run_cell(load_config(CONFIG), CELL, scenario=SCENARIO, fault_seed=FAULT_SEED)
+    assert result.worst != Grade.NOT_TRIGGERED, "\\n".join(result.reasons())  # nothing was tested
     assert result.worst not in FAIL_ON, "\\n".join(result.reasons())
 '''
     dest.parent.mkdir(parents=True, exist_ok=True)

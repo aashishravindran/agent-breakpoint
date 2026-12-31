@@ -7,9 +7,12 @@ from agent_breakpoint.faults.base import (
     Fault,
     FaultClass,
     FaultContext,
+    Frame,
     Hang,
+    HideWrite,
     Kill,
     Pack,
+    Refuse,
     Registry,
     Reply,
     registry,
@@ -36,5 +39,6 @@ def builtin_packs() -> list[Pack]:
 
 __all__ = [
     "Action", "BoundaryKind", "Delay", "Drop", "Fail", "Fault", "FaultClass", "FaultContext",
-    "Hang", "Kill", "Pack", "Registry", "Reply", "builtin_packs", "registry", "rng_for",
+    "Frame", "Hang", "HideWrite", "Kill", "Pack", "Refuse", "Registry", "Reply", "builtin_packs",
+    "registry", "rng_for",
 ]

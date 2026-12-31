@@ -11,6 +11,8 @@ from typing import Any
 from agent_breakpoint.faults.base import BoundaryKind
 from agent_breakpoint.trace import MAP_KINDS, Event, stable_hash
 
+LISTING = "tools/list"  # an MCP server telling the agent which tools it has
+
 
 @dataclass
 class CallInfo:
@@ -59,7 +61,7 @@ class FailurePointGraph:
 
     def busiest(self, n: int | None) -> list[FailurePoint]:
         pts = sorted(self.points.values(), key=lambda p: (-p.count, p.boundary))
-        return pts if n is None else pts[:n]
+        return pts if n is None else [p for p in pts if p.op != LISTING][:n]
 
     def model_calls_before(self, ts: float) -> dict[str, int]:
         out: dict[str, int] = defaultdict(int)
@@ -88,6 +90,28 @@ def _kind(e: Event) -> str:
     return e.kind
 
 
+def _read_back(events: list[Event]) -> set[int]:
+    """Writes whose effect the run looks at later: the only ones where a late effect can show.
+    For state, a read of the same item. For tools, a call that was also made before the write."""
+    def item(e: Event) -> tuple[Any, ...]:
+        return (e.session, e.boundary.rpartition(".")[0], str(e.detail.get("key")),
+                str(e.detail.get("thread_id")), str(e.detail.get("namespace")))
+
+    out: set[int] = set()
+    calls = [e for e in events if e.call_index > 0]
+    for i, w in enumerate(calls):
+        later = calls[i + 1:]
+        if w.kind == BoundaryKind.STATE.value and w.op == "write":
+            if any(r.op == "read" and r.kind == w.kind and item(r) == item(w) for r in later):
+                out.add(id(w))
+        elif w.kind == BoundaryKind.TOOL.value and w.destructive:
+            server = w.boundary.rpartition(".")[0]
+            before = {r.req_hash for r in calls[:i] if not r.destructive and r.boundary.startswith(server)}
+            if any(r.req_hash in before and not r.destructive for r in later):
+                out.add(id(w))
+    return out
+
+
 def build_graph(events: list[Event]) -> FailurePointGraph:
     steps = sorted((e for e in events if e.kind == BoundaryKind.STEP.value), key=lambda e: e.ts)
     events = [e for e in events if e.kind not in MAP_KINDS]
@@ -100,6 +124,11 @@ def build_graph(events: list[Event]) -> FailurePointGraph:
             for tool, h in (e.detail.get("schemas") or {}).items():
                 schemas[f"tool:{server}.{tool}"] = h
             destructive |= {f"tool:{server}.{t}" for t in e.detail.get("destructive", [])}
+            if e.detail.get("tools"):
+                p = g.points.setdefault(e.boundary, FailurePoint(e.boundary, _kind(e), op=LISTING))
+                p.calls.append(CallInfo(e.detail.get("listing", 1), e.session, e.ts, [],
+                                        stable_hash(e.detail.get("schemas"))))
+    read_back = _read_back(g.events)
     prev: str | None = None
     for e in g.events:
         if e.call_index <= 0:  # registrations and tool listings are not calls
@@ -110,7 +139,8 @@ def build_graph(events: list[Event]) -> FailurePointGraph:
             if e.kind == BoundaryKind.STATE.value:
                 op = e.boundary.rsplit(".", 1)[-1]
             p = g.points[e.boundary] = FailurePoint(e.boundary, _kind(e), provider=e.provider, op=op)
-        p.calls.append(CallInfo(e.call_index, e.session, e.ts, list(e.tags), e.req_hash))
+        tags = [*e.tags, "read_back"] if id(e) in read_back else list(e.tags)
+        p.calls.append(CallInfo(e.call_index, e.session, e.ts, tags, e.req_hash))
         p.destructive = p.destructive or e.destructive or e.boundary in destructive
         p.schema_hash = schemas.get(e.boundary, p.schema_hash)
         if prev is not None and prev != e.boundary:

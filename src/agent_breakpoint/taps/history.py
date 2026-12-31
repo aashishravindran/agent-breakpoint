@@ -15,26 +15,32 @@ def _role(message: Any) -> Any:
 
 def fault_read(s: OpScope, messages: list[Any], role: Any = _role) -> list[Any]:
     """Stale: the last turns are missing. Drift: fields renamed, as if saved by older code."""
+    hidden, last = s.reveal(None)
+    if hidden:
+        messages = messages[: max(0, len(messages) - last)]
     stale = s.first(StaleRead)
-    if stale and messages:
+    if stale:
         turns = [i for i, m in enumerate(messages) if role(m) == "user"]
         cut = turns[-stale.versions_back] if len(turns) >= stale.versions_back else 0
-        messages = messages[:cut]
+        messages = s.changed(StaleRead, messages, messages[:cut])
     drift = s.first(DriftRead)
     if drift:
-        messages = [{f"{k}{drift.suffix}": v for k, v in m.items()} if isinstance(m, dict) else m
-                    for m in messages]
+        messages = s.changed(DriftRead, messages, [
+            {f"{k}{drift.suffix}": v for k, v in m.items()} if isinstance(m, dict) else m for m in messages])
     return messages
 
 
 def fault_write(s: OpScope, messages: list[Any]) -> list[Any]:
     """The messages that really get saved: none if the write is lost, some if it is torn."""
     if s.first(LoseWrite):
-        return []
+        return s.changed(LoseWrite, messages, [])
+    s.hide(None, len(messages))
     torn = s.first(TearWrite)
-    if torn and len(messages) == 1:
-        return [_tear(messages[0], torn.fraction)]
-    return messages[: int(len(messages) * torn.fraction)] if torn else messages
+    if torn is None:
+        return messages
+    kept = [_tear(messages[0], torn.fraction)] if len(messages) == 1 else (
+        messages[: int(len(messages) * torn.fraction)])
+    return s.changed(TearWrite, messages, kept)
 
 
 def _tear(message: Any, fraction: float) -> Any:

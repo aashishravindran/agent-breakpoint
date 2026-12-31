@@ -5,7 +5,8 @@ The interceptor works on JSON-RPC messages and is transport-independent:
 * client → server ``tools/call`` requests get a tool boundary id ``tool:<server>.<tool>`` and a
   call index; request-side faults may answer immediately (error), delay, or swallow the call.
 * server → client responses to those requests go through response-side faults.
-* ``tools/list`` responses teach the proxy which tools are destructive (``destructiveHint``).
+* ``tools/list`` responses teach the proxy which tools are destructive (``destructiveHint``). They
+  are a boundary of their own, ``mcp:<server>``: the model reads them before it calls anything.
 """
 
 from __future__ import annotations
@@ -16,13 +17,23 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from agent_breakpoint.controller import Controller
-from agent_breakpoint.faults.base import BoundaryKind, Delay, Fail, Hang, Reply
+from agent_breakpoint.faults.base import (
+    BoundaryKind,
+    Delay,
+    Fail,
+    Frame,
+    Hang,
+    HideWrite,
+    Refuse,
+    Reply,
+)
 from agent_breakpoint.trace import Event, stable_hash
 
 ENV_MCP_CACHE = "AGENT_BREAKPOINT_MCP_CACHE"
@@ -41,6 +52,7 @@ class ClientVerdict:
     forward: dict[str, Any] | None = None  # message to send to the server
     reply: dict[str, Any] | None = None  # message to send straight back to the client
     delay: float = 0.0
+    refuse: Refuse | None = None  # answer with this HTTP status instead of a message
 
 
 @dataclass
@@ -52,6 +64,12 @@ class Interceptor:
     removed: set[str] = field(default_factory=set)
     cache_path: Path | None = None
     mock: bool = False
+    http: bool = False
+    framing: dict[Any, str] = field(default_factory=dict)  # request id -> how to damage its stream
+    bad_metadata: bool = False
+    # Answers to read-only calls, by request. Frozen while a write is hidden, so they show the past.
+    _reads: dict[str, Any] = field(default_factory=dict)
+    _hidden: dict[str, Any] | None = None
     _cache: dict[str, dict[str, Any]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -72,7 +90,7 @@ class Interceptor:
     def _key(tool: str, args: Any) -> str:
         return stable_hash({"tool": tool, "args": args})
 
-    def on_client(self, msg: dict[str, Any]) -> ClientVerdict:
+    def on_client(self, msg: dict[str, Any], authorization: str | None = None) -> ClientVerdict:
         ctl = self.controller
         if ctl is None or msg.get("method") != "tools/call" or "id" not in msg:
             return ClientVerdict(forward=msg)
@@ -86,9 +104,12 @@ class Interceptor:
                    req_hash=self._key(tool, params.get("arguments")))
         if destructive:
             ev.tags.append("destructive")
-        decisions = ctl.decide(boundary, BoundaryKind.TOOL, idx)
+        if self.http:
+            ev.tags.append("http")
+        decisions = ctl.decide(boundary, BoundaryKind.TOOL, idx, op="tools/call")
         for d in decisions:
             d.ctx.meta["destructive_tool"] = next(iter(sorted(self.destructive)), None)
+            d.ctx.meta["authorization"] = authorization
         ev.faults = [d.fault.id for d in decisions]
         delay = 0.0
         for d in decisions:
@@ -97,8 +118,22 @@ class Interceptor:
             out = d.fault.before(d.ctx, msg)
             if isinstance(out, dict):
                 msg = out
+            elif out is None and d.fault.after is None:
+                ev.no_effect.append(d.fault.id)
+            elif isinstance(out, Refuse):
+                ev.status = "error"
+                ev.detail.update(executed=False, server_ok=False)
+                ctl.record(ev)
+                if self.http:
+                    self.bad_metadata = self.bad_metadata or not out.headers
+                    return ClientVerdict(refuse=out)
+                text = f"{out.status} {(out.body or {}).get('error_description', 'Unauthorized')}"
+                return ClientVerdict(reply={"jsonrpc": "2.0", "id": msg["id"], "result": {
+                    "content": [{"type": "text", "text": text}], "isError": True}})
             elif isinstance(out, Fail):
                 ev.status = "error"
+                if d.fault.id == "tool.removed_mid_session":
+                    self.removed.add(tool)
                 ctl.record(ev)
                 return ClientVerdict(reply={"jsonrpc": "2.0", "id": msg["id"], "error": {
                     "code": out.status, "message": str(out.body)}})
@@ -129,8 +164,7 @@ class Interceptor:
                 pend = self.pending.pop(msg["id"], None)
             if pend is not None:
                 return self._finish(pend, msg)
-            self._learn_tools(msg)
-            return self._filter_removed(msg)
+            return self._filter_removed(self._listing(msg))
         return msg
 
     def _finish(self, pend: Pending, msg: dict[str, Any]) -> dict[str, Any] | None:
@@ -142,7 +176,7 @@ class Interceptor:
             with self._lock, self.cache_path.open("a") as fh:
                 fh.write(json.dumps({"key": ev.req_hash, "tool": ev.tool,
                                      "result": msg["result"]}) + "\n")
-        real = msg.get("result")
+        real, lost = msg.get("result"), False
         ev.detail["executed"] = ev.status != "mocked"
         ev.detail["server_ok"] = "error" not in msg and not (
             isinstance(real, dict) and real.get("isError"))
@@ -150,12 +184,20 @@ class Interceptor:
             if d.fault.after is None:
                 continue
             out = d.fault.after(d.ctx, pend.request, msg)
-            if isinstance(out, dict):
+            if isinstance(out, dict) and out != msg:
                 msg = out
+            elif isinstance(out, Frame) and self.http:
+                self.framing[msg["id"]] = out.how
+            elif isinstance(out, Frame) and out.how == "stalled":  # stdio has no stream: just say nothing
+                lost = True
+            else:
+                ev.no_effect.append(d.fault.id)  # for a hidden write: until a read shows the past
+            if isinstance(out, HideWrite) and ev.detail["server_ok"]:
+                self._hidden = {"left": out.reads, "fault": d.fault.id, "cause": ev.boundary}
             if d.ctx.meta.get("canary"):
                 ev.canary = d.ctx.meta.pop("canary")
-            if d.fault.id == "tool.removed_mid_session":
-                self.removed.add(ev.tool or "")
+        if not ev.destructive and ev.req_hash and "result" in msg:
+            msg = self._read(ev, msg)
         res = msg.get("result")
         if "error" in msg or (isinstance(res, dict) and res.get("isError")):
             ev.status = "error"
@@ -166,13 +208,32 @@ class Interceptor:
             seen = [c for c in ctl.canaries if c in text]
             if seen:
                 ev.detail["canaries_seen"] = seen
+        if lost:
+            ev.status = "hang"
         ctl.record(ev)
+        return None if lost else msg
+
+    def _read(self, ev: Event, msg: dict[str, Any]) -> dict[str, Any]:
+        """Remember what a read-only call returned or, after a hidden write, return that again."""
+        hidden, key = self._hidden, ev.req_hash or ""
+        if hidden is None:
+            self._reads[key] = msg["result"]
+        elif key in self._reads:
+            ev.faults.append(hidden["fault"])
+            ev.cause = hidden["cause"]
+            if self._reads[key] == msg["result"]:
+                ev.no_effect.append(hidden["fault"])
+            msg = {**msg, "result": self._reads[key]}
+            hidden["left"] -= 1
+            if hidden["left"] <= 0:
+                self._hidden = None
         return msg
 
-    def _learn_tools(self, msg: dict[str, Any]) -> None:
+    def _listing(self, msg: dict[str, Any]) -> dict[str, Any]:
+        """Learn from a list of tools, and apply the faults aimed at it."""
         res = msg.get("result")
         if not isinstance(res, dict) or not isinstance(res.get("tools"), list):
-            return
+            return msg
         names = []
         schemas = {}
         for t in res["tools"]:
@@ -184,11 +245,27 @@ class Interceptor:
                                               and ann.get("destructiveHint") is not False
                                               and "destructiveHint" in ann):
                 self.destructive.add(name)
-        if self.controller:
-            self.controller.record(Event(
-                boundary=f"mcp:{self.server}", kind="tool", call_index=0, op="tools/list",
-                detail={"tools": names, "schemas": schemas,
-                        "destructive": sorted(self.destructive)}))
+        ctl = self.controller
+        if ctl is None:
+            return msg
+        boundary = f"mcp:{self.server}"
+        n = ctl.next_call(boundary)
+        # call_index 0: a listing isn't one of the agent's tool calls.
+        ev = Event(boundary=boundary, kind="tool", call_index=0, op="tools/list",
+                   detail={"tools": names, "schemas": schemas, "listing": n,
+                           "destructive": sorted(self.destructive)})
+        for d in ctl.decide(boundary, BoundaryKind.TOOL, n, op="tools/list"):
+            ev.faults.append(d.fault.id)
+            d.ctx.meta["destructive"] = sorted(self.destructive)
+            out = d.fault.after(d.ctx, None, msg) if d.fault.after else None
+            if isinstance(out, dict) and out != msg:
+                msg = out
+            else:
+                ev.no_effect.append(d.fault.id)
+            if d.ctx.meta.get("canary"):
+                ev.canary = d.ctx.meta.pop("canary")
+        ctl.record(ev)
+        return msg
 
     def _filter_removed(self, msg: dict[str, Any]) -> dict[str, Any]:
         res = msg.get("result")
@@ -286,6 +363,24 @@ def wrap_stdio_command(server: str, command: list[str], destructive: list[str] |
 # --- streamable HTTP transport --------------------------------------------------------------
 
 
+async def damaged_stream(content: bytes, how: str) -> AsyncIterator[bytes]:
+    """The answer (JSON, or an event stream holding it) as a broken event stream."""
+    import asyncio
+
+    data = next((line[5:].strip() for line in reversed(content.splitlines())
+                 if line.startswith(b"data:") and line[5:].strip()), content)
+    event = b"id: abk-1\nevent: message\ndata: " + data + b"\n\n"
+    if how == "truncated":
+        yield event[: len(event) - max(3, len(data) // 2)]
+    elif how == "malformed":
+        yield event.replace(data, data.replace(b'"jsonrpc"', b'"jsonrp', 1))
+    elif how == "duplicated":
+        yield event + event
+    else:  # stalled: a comment keeps the connection looking alive, once
+        yield b": connected\n\n"
+        await asyncio.sleep(3600)
+
+
 class HttpMcpProxy:
     """Reverse proxy for a streamable HTTP MCP endpoint. Session ids (``Mcp-Session-Id``) and
     resumption headers (``Last-Event-ID``) pass through untouched; JSON and SSE response bodies
@@ -294,12 +389,13 @@ class HttpMcpProxy:
     def __init__(self, server: str, upstream: str, destructive: list[str] | None = None) -> None:
         self.server = server
         self.upstream = upstream
-        self.icpt = Interceptor(server, None, destructive=set(destructive or []))
+        self.icpt = Interceptor(server, None, destructive=set(destructive or []), http=True)
+        self.tracing: Any = None  # see telemetry.Telemetry
         self._client = None
 
     def begin_trial(self, controller: Controller, cache_path: Path | None) -> None:
         self.icpt = Interceptor(self.server, controller, destructive=set(self.icpt.destructive),
-                                cache_path=cache_path)
+                                cache_path=cache_path, http=True)
 
     async def __call__(self, scope, receive, send) -> None:
         import asyncio
@@ -309,6 +405,7 @@ class HttpMcpProxy:
         from starlette.responses import Response, StreamingResponse
 
         from agent_breakpoint.faults.http import clean_headers
+        from agent_breakpoint.proxy.http_actions import fail_response
 
         if scope["type"] != "http":
             return
@@ -317,8 +414,14 @@ class HttpMcpProxy:
         request = Request(scope, receive)
         url = self._target(request.url.path, request.url.query)
         headers = clean_headers(dict(request.headers))
+        if self.tracing:
+            headers, _ = self.tracing.outbound(headers)
         body = await request.body()
 
+        if self.icpt.bad_metadata and "/.well-known/oauth-protected-resource" in request.url.path:
+            await Response('{"resource": 42, "authorization_servers": "none"',
+                           media_type="application/json")(scope, receive, send)
+            return
         if request.method == "GET":  # server-initiated SSE stream: pass through, unbuffered
             req = self._client.build_request("GET", url, headers=headers)
             upstream = await self._client.send(req, stream=True)
@@ -337,15 +440,20 @@ class HttpMcpProxy:
 
         replies: list[dict[str, Any]] = []
         forward_body = body
+        request_id = None
         if request.method == "POST" and body:
             try:
                 msg = json.loads(body)
             except ValueError:
                 msg = None
             if isinstance(msg, dict):
-                verdict = self.icpt.on_client(msg)
+                verdict = self.icpt.on_client(msg, request.headers.get("authorization"))
+                request_id = msg.get("id")
                 if verdict.delay:
                     await asyncio.sleep(verdict.delay)
+                if verdict.refuse is not None:
+                    await fail_response(verdict.refuse)(scope, receive, send)
+                    return
                 if verdict.reply is not None:
                     replies.append(verdict.reply)
                 if verdict.forward is None:
@@ -370,7 +478,13 @@ class HttpMcpProxy:
                     content = json.dumps(data).encode()
             except ValueError:
                 pass
-        resp = Response(content, status_code=r.status_code, headers=out_headers)
+        how = self.icpt.framing.pop(request_id, None)
+        if how:
+            out_headers = {k: v for k, v in out_headers.items() if k.lower() != "content-type"}
+            resp = StreamingResponse(damaged_stream(content, how), media_type="text/event-stream",
+                                     headers=out_headers)
+        else:
+            resp = Response(content, status_code=r.status_code, headers=out_headers)
         await resp(scope, receive, send)
 
     def _target(self, path: str, query: str) -> str:

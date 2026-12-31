@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import agent_breakpoint
+from agent_breakpoint import activation
 from agent_breakpoint.config import Config, Scenario
 from agent_breakpoint.contract import Outcome, Sandbox, Task
 from agent_breakpoint.controller import (
@@ -73,6 +74,8 @@ class TrialResult:
     replay_misses: int = 0
     root_cause: dict[str, Any] | None = None
     trace: list[Event] = field(default_factory=list)  # events plus the agent's own graph and steps
+    activation: list[dict[str, Any]] = field(default_factory=list)  # see activation.ledger
+    traffic: dict[str, int] = field(default_factory=dict)  # configured target -> requests seen
 
     def view(self, settings: dict[str, Any]) -> TrialView:
         return TrialView(self.events, self.outcome, self.budget_blown, settings)
@@ -90,6 +93,7 @@ class TrialResult:
             "duration_s": round(self.duration_s, 3), "restarts": self.restarts,
             "budget_blown": self.budget_blown, "replay_hits": self.replay_hits,
             "replay_misses": self.replay_misses, "root_cause": self.root_cause,
+            "activation": self.activation, "traffic": self.traffic,
         }
 
 
@@ -110,6 +114,8 @@ class Harness:
         self._killed_with: int | None = None
         self.base_env: dict[str, str] = {}
         self.destructive: list[str] = sorted({d for m in cfg.mcp for d in m.destructive})
+        self.config_servers: list[str] = []  # MCP servers in the file ``mcp_config`` points to
+        self.telemetry: Any = None
 
     # --- lifecycle ------------------------------------------------------------------------------
 
@@ -162,8 +168,33 @@ class Harness:
                 env[self.cfg.mcp_config.env] = str(rewritten)
         env.update(self.cfg.env)
         self.base_env = env
+        if self.cfg.otel is not None and self.telemetry is None:
+            from agent_breakpoint.telemetry import Telemetry
+
+            self.telemetry = Telemetry(self.cfg.otel)
+        for proxy, _ in [*self.model_proxies, *self.mcp_http, *self.deps_http]:
+            proxy.tracing = self.telemetry
+
+    def targets(self) -> list[tuple[str, str, str]]:
+        """Everything the config puts a proxy in front of: (target, config key, where the agent
+        should have found the proxy's address)."""
+        file = self.cfg.mcp_config
+        out = [(f"model:{m.name}", f"models: {m.name}", ", ".join(m.env)) for m in self.cfg.models]
+        out += [(f"mcp:{m.name}", f"mcp: {m.name}", m.env or "") for m in self.cfg.mcp
+                if m.name not in self.config_servers]
+        out += [(f"mcp:{name}", f"mcp_config: {name}", (file.env if file else "") or "")
+                for name in self.config_servers]
+        return out + [(f"dep:{d.name}", f"dependencies: {d.name}", d.env or "") for d in self.cfg.dependencies]
+
+    def _traffic(self, events: list[Event]) -> dict[str, int]:
+        def count(target: str) -> int:
+            tools = f"tool:{target[4:]}." if target.startswith("mcp:") else None
+            return sum(e.boundary == target or bool(tools and e.boundary.startswith(tools)) for e in events)
+        return {target: count(target) for target, _, _ in self.targets()}
 
     def stop(self) -> None:
+        if self.telemetry is not None:
+            self.telemetry.close()
         for _, s in self.model_proxies + self.mcp_http + self.deps_http:  # type: ignore[operator]
             s.stop()
         for t in self.deps_tcp:
@@ -174,6 +205,7 @@ class Harness:
         src = (self.cfg.root / self.cfg.mcp_config.path).resolve()
         data = json.loads(src.read_text())
         servers = data.get("mcpServers", {})
+        self.config_servers = list(servers)
         known = {m.name: m for m in self.cfg.mcp}
         for name, spec in servers.items():
             destructive = known[name].destructive if name in known else []
@@ -275,7 +307,7 @@ class Harness:
         if mode == "record" and mcp_cache.exists():
             mcp_cache.unlink()
         plan = Plan(
-            seed=self.cfg.seed, faults=list(cell.faults) if cell else [], mode=mode,
+            seed=self.cfg.fault_seed, faults=list(cell.faults) if cell else [], mode=mode,
             mock_tools=self.cfg.mock_tools, destructive_tools=self.destructive,
             replay_cache=str(model_cache) if (replay and mode != "record") else None,
             replay_until=dict(cell.replay_until) if (cell and replay) else {},
@@ -292,6 +324,8 @@ class Harness:
         for tp in self.deps_tcp:
             tp.begin_trial(harness_ctl)
 
+        if self.telemetry is not None:
+            self.telemetry.begin_trial()
         started = time.time()
         sessions = max(1, scenario.sessions, 1 + len(scenario.later_tasks))
         child_spec = {
@@ -356,15 +390,21 @@ class Harness:
         if timed_out_any:
             blown = blown or f"wall_clock_s={self.cfg.budgets.wall_clock_s}"
         result = self._grade(scenario, sandbox, outcome, events, blown, baseline, trial_dir, trace)
+        fired = activation.ledger(cell.faults if cell else [], events, plan.seed)
+        activation.write(trial_dir / "activation.jsonl", fired)
+        result.grade, result.reasons = activation.adjust(result.grade, result.reasons, fired)
         tr = TrialResult(
             trial_id, trial_dir, cell.key if cell else None, result.grade, result, outcome,
             events, usd=usd, tokens=tokens, duration_s=time.time() - started, restarts=restarts,
             budget_blown=blown,
             replay_hits=sum(e.status == "replayed" for e in events),
             replay_misses=sum(bool(e.detail.get("replay_miss")) for e in events),
-            trace=trace,
+            trace=trace, activation=fired, traffic=self._traffic(events),
         )
-        if tr.grade != Grade.TOLERATED and cell is not None:
+        if self.telemetry is not None:
+            self.telemetry.export(scenario.name, started, time.time(), events, fired, tr.cell_key,
+                                  tr.grade.value)
+        if tr.grade not in (Grade.TOLERATED, Grade.NOT_TRIGGERED) and cell is not None:
             from agent_breakpoint.rootcause import explain
 
             tr.root_cause = explain(events, baseline.events if baseline else None)
@@ -413,6 +453,8 @@ class Harness:
                 ev.detail["files"] = fs_tap.corrupt(d)
             elif spec.fault == "state.schema_drift":
                 ev.detail["files"] = fs_tap.drift_json(d)
+            if ev.detail.get("files") == []:
+                ev.no_effect.append(spec.fault)
             Controller(Plan(), trial_dir, "episode").record(ev)
 
     def _grade(self, scenario: Scenario, sandbox: Sandbox, outcome: Outcome, events: list[Event],

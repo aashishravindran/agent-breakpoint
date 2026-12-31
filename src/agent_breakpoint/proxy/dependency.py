@@ -8,6 +8,7 @@ import asyncio
 import socket
 import threading
 import time
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -27,6 +28,7 @@ class HttpDependencyProxy:
         self.boundary = f"dep:{cfg.name}"
         self.controller: Controller | None = None
         self._client: httpx.AsyncClient | None = None
+        self.tracing: Any = None  # see telemetry.Telemetry
         self._seen: set[str] = set()
 
     def begin_trial(self, controller: Controller) -> None:
@@ -64,6 +66,8 @@ class HttpDependencyProxy:
             if d.fault.before is None:
                 continue
             out = d.fault.before(d.ctx, req)
+            if out is None:
+                ev.no_effect.append(d.fault.id)
             if isinstance(out, Action):
                 ev.status = status_of(out)
                 if not isinstance(out, Delay):
@@ -71,6 +75,8 @@ class HttpDependencyProxy:
                 r = await realize(out)
                 if r is not None:
                     return r
+        if self.tracing:
+            req.headers, ev.detail["span"] = self.tracing.outbound(req.headers)
         try:
             resp = await self._forward(req)
         except httpx.HTTPError as exc:
@@ -84,8 +90,10 @@ class HttpDependencyProxy:
                 continue
             d.ctx.meta["first_response"] = firsts.get(key)
             out = d.fault.after(d.ctx, req, resp)
-            if isinstance(out, HttpResponse):
+            if isinstance(out, HttpResponse) and (out.status, out.body) != (resp.status, resp.body):
                 resp = out
+            else:
+                ev.no_effect.append(d.fault.id)
         ev.latency_ms = (time.time() - started) * 1000
         if resp.status >= 400 and ev.status == "ok":
             ev.status = "error"

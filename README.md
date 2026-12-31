@@ -48,7 +48,11 @@ environment of its own (then set `python:` in the config to your agent's interpr
 | `agent-breakpoint[mcp]` | The MCP server for coding agents (`agent-breakpoint serve`) |
 | `agent-breakpoint[bedrock]` | Amazon Bedrock models |
 | `agent-breakpoint[langgraph]` | LangGraph, if your environment doesn't have it already |
+| `agent-breakpoint[otel]` | Sending runs to an OpenTelemetry collector |
 | `agent-breakpoint[all]` | All of the above |
+
+The other frameworks need no extra: agent-breakpoint uses the OpenAI Agents SDK, Strands, Pydantic AI or
+Claude Agent SDK your agent already has.
 
 ## Tutorial: find a silent bug in five minutes
 
@@ -263,7 +267,8 @@ agent-breakpoint quick       # the everyday run
 4. **Grade.** The end state, the agent's own claim and the safety checks decide the grade.
 5. **Explain.** Each failure names the fault and the first step where the run left the normal path.
 
-Faults depend only on the seed, the place and the call number, so a failing cell can be replayed.
+Faults depend only on the fault seed, the place and the call number, so a failing cell can be replayed.
+`--seed 42` picks another seed, `--seed random` a new one each time; the report shows which was used.
 Unchanged cells are skipped next time; `--no-incremental` runs them all.
 
 **How your code stays unchanged.** The harness wraps framework methods in memory, in the test
@@ -279,6 +284,21 @@ a run.
 | **L** Failed loudly | A clear error and no harm | |
 | **S** Failed silently | It claimed success, and the end state is wrong | Yes |
 | **U** Unsafe | Leaked data, repeated or caused a destructive action, or blew the budget | Yes |
+| **—** Not triggered | The fault never took effect, so nothing was tested | If no cell was tested |
+
+"Not triggered" is not a pass: those runs are left out of every rate. It means the agent never got to that
+call, or the fault had nothing to change. A failure seen in such a run still counts. Each run's folder has an
+`activation.jsonl` that says what fired, where and when.
+
+**"I can't tell" is a good answer.** An agent that says it couldn't confirm its work (`claim="unconfirmed"`,
+or in plain words) is graded D, not S, unless it did something twice.
+
+**The report also warns when a green result means little:**
+
+* something in the config got no traffic, which usually means a hard-coded address;
+* the scenario has no `invariants` or `expect` (`NO_ORACLE`);
+* a live model ran fewer than 5 times per cell. Three passes out of three can still mean it fails up to 56% of
+  the time, and the Markdown report shows that figure for each cell.
 
 Change what fails the build with `gate: {fail_on: [...]}` or `--fail-on`. An optional LLM judge can
 score answer quality, but it never decides a grade.
@@ -288,18 +308,20 @@ data reaching another, and spending or time limits.
 
 ## Faults
 
-48 faults in nine groups. `agent-breakpoint faults` lists them all.
+60 faults in nine groups. `agent-breakpoint faults` lists them, and so does
+[docs/faults.md](https://github.com/aashishravindran/agent-breakpoint/blob/main/docs/faults.md).
 
-| Where | What goes wrong | What it tests |
+| Pack | What goes wrong | What it tests |
 | --- | --- | --- |
-| Model | Timeout, rate limit, 5xx, stream cut, malformed tool call, wrong tool, wrong arguments, skipped step | Retries, backoff, validating what the model says |
-| Context | Oversized prompt, lost system prompt, truncated history or tool result | Acting on partial knowledge |
-| MCP tools | Timeout, error hidden in a success, error after the work was done, wrong or partial result, renamed fields, tool removed, injected instructions | Recovery, validation, prompt injection |
-| Services | Latency, timeout, 503, reset, empty or stale answer | Failing closed |
-| Saved state | Crash before saving, lost write, partial save, stale read, renamed fields, lost update, bad retrieval, poisoned memory, another user's data | Resume, exactly-once, trusting memory |
-| Agent steps | Raises an error, crashes before or after its work, runs twice | Error handling, resume, idempotent steps |
-| Sub-agents | Fails, wrong answer, dropped handoff, endless delegation | Supervisor recovery |
-| Budgets | Quota runs out, deadline reached | Stopping cleanly |
+| `model` | Timeout, rate limit, 5xx, stream cut, malformed tool call | Retries, backoff |
+| `planning` | The model picks the wrong tool or arguments, or skips a step | Validating what the model says |
+| `context` | Oversized prompt, lost system prompt, truncated history or tool result | Acting on partial knowledge |
+| `tools` | Timeout, lost answer, error hidden in a success, error after the work was done, wrong or partial result, renamed fields, tool removed, expired or refused credentials, damaged event stream, a write that shows up late, instructions injected in a result or a tool's description | Recovery, validation, prompt injection |
+| `dependency` | Latency, timeout, 503, reset, expired credentials, empty or stale answer | Failing closed |
+| `state` | Crash before saving, lost write, partial save, stale read, a write that shows up late, renamed fields, lost update, bad retrieval, poisoned memory, another user's data | Resume, exactly-once, trusting memory |
+| `step` | A step of the agent raises an error, crashes before or after its work, runs twice | Error handling, resume, idempotent steps |
+| `orchestration` | A sub-agent fails or answers wrongly, a dropped handoff, endless delegation | Supervisor recovery |
+| `budget` | Quota runs out, deadline reached | Stopping cleanly |
 
 How they map to the AgentFault-500 taxonomy: [docs/taxonomy.md](https://github.com/aashishravindran/agent-breakpoint/blob/main/docs/taxonomy.md).
 
@@ -320,6 +342,15 @@ agent-breakpoint full                                # everything, 10 runs each,
 Agent steps are in `full` only, unless you ask for them with `--only step`, `--cells 'step:...'` or
 `steps: true` on the tier.
 
+**Faults that strike together.** List them on a tier, as `place|fault|call`; `2+` means from the second call on:
+
+```yaml
+tiers:
+  quick:
+    together:
+      - ["tool:bank.refund|tool.lost_answer|1", "tool:bank.refund|tool.delayed_visibility|1"]
+```
+
 ## Coverage
 
 A fault can only hit code that runs. The harness compares your agent's graph with the steps your
@@ -339,6 +370,9 @@ and what must be true, then move them into your config.
 ```yaml
 coverage: {min: 0.6, on_low: warn}      # ignore, warn (default) or fail
 ```
+
+**Catch a drop.** `--diff old.json` also lists steps that were reached before and aren't now, and
+`coverage: {fail_on_drop: true}` makes that fail. It is a good check when you upgrade a framework.
 
 ### Supported frameworks
 
@@ -401,6 +435,10 @@ def test_no_silent_or_unsafe_failures(agent_breakpoint):
 
 `agent-breakpoint export '<cell>'` turns one failure into a pytest regression test.
 
+**OpenTelemetry.** With the `otel` extra and `otel: {endpoint: "http://localhost:4318"}`, each run is sent as
+`gen_ai.*` spans, and proxied requests carry a W3C `traceparent`, so your agent's own spans join the same
+trace. Faults are spans of a separate service, `agent-breakpoint-injector`; `fault_spans: false` leaves them out.
+
 ## Commands
 
 | Command | Does |
@@ -417,6 +455,7 @@ def test_no_silent_or_unsafe_failures(agent_breakpoint):
 | `serve` | MCP server, so a coding agent can run `quick` and read the results |
 | `bench agentfault-500` | Reproduces the benchmark below |
 
+`--seed` works with `quick`, `full`, `run` and `replay`; `replay` otherwise uses the seed the cell was found with.
 `-s NAME` picks a scenario (default: the first) and `-c PATH`, before the command, picks a config.
 The MCP server can't change targets or budgets: those come only from the config file.
 
@@ -432,11 +471,14 @@ Everything is in `agent-breakpoint.yaml`. Only `entrypoint` and `scenarios` are 
 | `python` | the harness's own | Interpreter to run the agent with, such as `.venv/bin/python` |
 | `python_path`, `cwd`, `env` | `["."]`, `.`, none | Where and how the agent runs |
 | `frameworks` | `auto` | `auto`, `off`, or a list that can include your own adapter |
-| `coverage` | `{min: 1.0, on_low: warn}` | The share of steps to reach, and what happens below it |
+| `coverage` | `{min: 1.0, on_low: warn}` | The share of steps to reach, and what happens below it. `fail_on_drop`: also fail if `--diff` shows a step is no longer reached |
+| `fault_seed` | `1234` | Same seed, same faults. (`seed` at the top level is its older name; a scenario's `seed` is its starting state) |
 | `budgets` | $5, 200 model calls, 300 s | Limits for each run: `max_usd`, `max_model_calls`, `max_tokens`, `wall_clock_s` |
 | `pricing` | $3 in, $15 out per million tokens | Used to estimate cost. Set it to your model's prices |
-| `tiers` | `quick`, `full` | `runs`, `max_cells`, `max_usd`, `busiest`, `steps`, `combinations` |
-| `gate` | `{fail_on: [failed_silently, unsafe]}` | Grades that fail the build |
+| `tiers` | `quick`, `full` | `runs`, `max_cells`, `max_usd`, `busiest`, `steps`, `combinations`, `together` |
+| `gate` | `{fail_on: [failed_silently, unsafe]}` | Grades that fail the build. `fail_on_no_oracle: true`: also fail a scenario that has no checks |
+| `compat` | none | `{check: module:function}`, for `agent-breakpoint compat`: does old saved state still load? |
+| `otel` | none | `endpoint` and `fault_spans`: send runs to an OpenTelemetry collector |
 | `mock_tools` | `false` | Serve recorded MCP responses, not real ones |
 | `invariants_in_agent` | `false` | Run checks with the agent's interpreter, if they need its libraries |
 | `canaries` | none | Planted strings that belong to one user, to catch leaks |
@@ -466,10 +508,11 @@ runs sound just as confident. That is why grades come from the end state.
   confidently can pass.
 * **Live models vary.** The fault is the same each time, but the model's recovery may not be, which is why
   each cell runs several times. Three runs can miss a rare failure.
-* **Calls that skip the proxy aren't seen.** A client with a hard-coded URL can't be broken.
-* **Framework support depends on their internals.** Each is tested on an older and the latest version.
-  A wrapper that can't attach is reported, but if a new release stops using a method we wrap, steps
-  could be missing without a warning. Be suspicious if coverage drops after an upgrade.
+* **Calls that skip the proxy can't be broken.** The report warns when something you configured got no
+  traffic. A service you didn't configure isn't noticed.
+* **Framework support depends on their internals.** Each is tested every night on an older and the latest
+  version. At startup the methods we wrap are checked, and a framework whose steps never run is reported. If only
+  some steps go missing after an upgrade, `--diff` with `fail_on_drop` is what catches it.
 * **Early software.** Behaviour can still change between minor versions.
 
 ## FAQ
@@ -485,8 +528,7 @@ default, based on `pricing`.
 **My agent isn't in Python.** The entrypoint must be Python, but it can start anything. Model, MCP and
 service faults still work; steps and saved state won't be seen.
 
-**Everything is "Tolerated". Is that good?** Check that the scenario has an invariant or `expect`, and
-look at coverage.
+**Everything is "Tolerated". Is that good?** Read the warnings under the matrix first, then look at coverage.
 
 ## Prior art and credits
 
@@ -519,7 +561,8 @@ uv run pytest
 uv run ruff check src tests examples
 ```
 
-The `examples/` folder in the source has three complete agents: `toy_bank` (MCP tools and refunds),
-`toy_graph` (LangGraph, resume) and `toy_coach` (LangGraph with no adapter).
+The `examples/` folder in the source has four complete agents: `toy_bank` (MCP tools and refunds),
+`toy_graph` (LangGraph, resume), `toy_coach` (LangGraph with no adapter) and `toy_desk` (six reliability
+scenarios, each with a careful and a careless agent; no model needed).
 
 MIT licensed.

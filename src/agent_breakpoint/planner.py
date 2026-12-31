@@ -8,7 +8,7 @@ from typing import Any
 
 from agent_breakpoint.config import Tier
 from agent_breakpoint.controller import FaultSpec
-from agent_breakpoint.discovery import FailurePoint, FailurePointGraph
+from agent_breakpoint.discovery import LISTING, FailurePoint, FailurePointGraph
 from agent_breakpoint.faults.base import BoundaryKind, Fault, Registry
 from agent_breakpoint.trace import stable_hash
 
@@ -67,8 +67,11 @@ def applicable(point: FailurePoint, reg: Registry) -> list[Fault]:
     kind = _kind(point)
     if kind == BoundaryKind.STATE and point.op == "dir":
         return [reg.faults[f] for f in DIR_FAULTS if f in reg.faults]
+    listing = point.op == LISTING
     faults = []
     for f in reg.faults.values():
+        if listing != (LISTING in f.ops):
+            continue  # what a server says about its tools and calls to them are separate places
         if not f.applies(kind, provider=point.provider, op=point.op):
             continue
         if kind == BoundaryKind.STATE and f.ops and point.op not in f.ops:
@@ -105,11 +108,13 @@ def make_cell(graph: FailurePointGraph, specs: list[FaultSpec], label: str = "")
 
 def plan_single(graph: FailurePointGraph, reg: Registry, tier: Tier,
                 only_kinds: set[str] | None = None, keep=None, steps: bool | None = None) -> list[Cell]:
-    """``steps`` adds faults at the agent's own steps; by default the tier decides."""
+    """``steps`` adds faults at the agent's own steps; by default the tier decides. Returns every
+    cell: the caller applies ``tier.max_cells``, so that it can say what it left out."""
     cells: list[Cell] = []
     points = graph.busiest(tier.busiest)
-    # Taps registered with tap(path) have no calls; keep them when sessions allow episodes.
-    points += [p for p in graph.points.values() if p.op == "dir" and p not in points]
+    # Taps registered with tap(path) have no calls; keep them when sessions allow episodes. Tool
+    # listings happen once, so they never make the busiest.
+    points += [p for p in graph.points.values() if p.op in ("dir", LISTING) and p not in points]
     if tier.steps if steps is None else steps:
         points += graph.steps.values()
     for point in points:
@@ -139,6 +144,12 @@ def plan_single(graph: FailurePointGraph, reg: Registry, tier: Tier,
                 spec = FaultSpec(point.boundary, fault.id, at_call=at, sticky=sticky,
                                  session=session if graph.sessions > 1 else None)
                 cells.append(make_cell(graph, [spec], f"{point.boundary} × {fault.id} @{at}"))
-    if keep is not None:
-        cells = [c for c in cells if keep(c)]
-    return cells[: tier.max_cells]
+    return [c for c in cells if keep(c)] if keep is not None else cells
+
+
+def plan_together(graph: FailurePointGraph, tier: Tier, keep=None) -> list[Cell]:
+    """The combinations the config asks for by name."""
+    groups = [[FaultSpec.from_key(k) for k in group] for group in tier.together]
+    cells = [make_cell(graph, specs, " + ".join(f"{s.boundary} × {s.fault} @{s.at_call}" for s in specs))
+             for specs in groups]
+    return [c for c in cells if keep(c)] if keep is not None else cells

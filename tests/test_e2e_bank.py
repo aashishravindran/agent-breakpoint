@@ -55,7 +55,7 @@ def test_discovery_found_every_boundary(bank_matrix):
     _, m = bank_matrix
     points = {p["boundary"]: p for p in m["graph"]["points"]}
     assert set(points) == {"model:llm", "tool:bank.get_order", "tool:bank.refund",
-                           "state:scratchpad.write"}
+                           "state:scratchpad.write", "mcp:bank"}
     assert points["tool:bank.refund"]["destructive"] and not points["tool:bank.get_order"]["destructive"]
 
 

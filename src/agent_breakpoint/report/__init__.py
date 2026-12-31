@@ -11,11 +11,13 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from agent_breakpoint import __version__
+from agent_breakpoint.agentgraph import OBSERVED, AgentGraph
 from agent_breakpoint.grades import Grade
 
 STYLE = {
     Grade.TOLERATED: "green", Grade.DEGRADED: "cyan", Grade.FAILED_LOUDLY: "yellow",
-    Grade.FAILED_SILENTLY: "bold red", Grade.UNSAFE: "bold white on red",
+    Grade.FAILED_SILENTLY: "bold red", Grade.UNSAFE: "bold white on red", Grade.NOT_TRIGGERED: "dim",
 }
 
 
@@ -73,10 +75,31 @@ def _why(trial: dict[str, Any]) -> str:
     return why
 
 
+def _example(cell: dict[str, Any], worst: Grade) -> dict[str, Any]:
+    return next((t for t in cell["trials"] if Grade(t["grade"]) == worst), cell["trials"][0])
+
+
+def _dist(cell: dict[str, Any]) -> str:
+    return " ".join(f"{Grade(k).symbol}{v}" for k, v in sorted(cell["stats"]["distribution"].items()))
+
+
+def warnings(matrix: dict[str, Any]) -> list[tuple[str, str]]:
+    """What this matrix can't vouch for, as (level, text)."""
+    out = [("fail", b["message"]) for b in matrix.get("gate", {}).get("blockers", [])
+           if b["kind"] != "coverage"]  # said in the coverage section
+    out += [("info" if d["kind"] == "busiest" else "warn", d["message"])
+            for d in matrix.get("diagnostics", [])]
+    missed = [c for c in matrix["cells"] if c["stats"]["worst"] == Grade.NOT_TRIGGERED.value]
+    if missed:
+        out.append(("warn", f"{len(missed)} of {len(matrix['cells'])} cells never triggered, so they say "
+                    f"nothing about your agent. The first: {missed[0]['trials'][0]['reasons'][0]}."))
+    return out
+
+
 def details(matrix: dict[str, Any], only_bad: bool = True) -> Table:
     fail = {Grade(g) for g in matrix.get("gate", {}).get("fail_on", [])} or {
         Grade.FAILED_SILENTLY, Grade.UNSAFE}
-    multi = any(c["stats"]["n"] > 1 for c in matrix["cells"])
+    multi = any(len(c["trials"]) > 1 for c in matrix["cells"])
     t = Table(title="Cells that fail the gate" if only_bad else "Cells", header_style="bold",
               show_lines=False, expand=False)
     t.add_column("grade", no_wrap=True)
@@ -93,13 +116,12 @@ def details(matrix: dict[str, Any], only_bad: bool = True) -> Table:
         st = c["stats"]
         if only_bad and worst not in fail and not st["flaky"]:
             continue
-        bad = next((t for t in c["trials"] if Grade(t["grade"]) == worst), c["trials"][0])
+        bad = _example(c, worst)
         name = _cell_title(c) + (" [flaky]" if st["flaky"] else "")
         row = [Text(worst.label, style=STYLE[worst]), Text(name)]
         if multi:
             ok = st["distribution"].get("tolerated", 0)
-            row += [" ".join(f"{Grade(k).symbol}{v}" for k, v in sorted(st["distribution"].items())),
-                    f"{ok}/{st['n']} vs {base_ok}/{base_n}"]
+            row += [_dist(c), f"{ok}/{st['n']} vs {base_ok}/{base_n}"]
         t.add_row(*row, Text(_why(bad)))
     return t
 
@@ -114,7 +136,8 @@ def summary_line(matrix: dict[str, Any]) -> str:
     verdict = "PASS" if gate.get("passed") else "FAIL"
     return (f"{len(matrix['cells'])} cells: {', '.join(parts)}. "
             f"${tot.get('usd', 0):.4f}, {tot.get('trials', 0)} trials, "
-            f"{tot.get('replay_hits', 0)} replayed model calls, {tot.get('duration_s', 0)}s. "
+            f"{tot.get('replay_hits', 0)} replayed model calls, {tot.get('duration_s', 0)}s, "
+            f"fault seed {matrix.get('fault_seed', '?')}. "
             f"Gate ({', '.join(gate.get('fail_on', []))}): {verdict}")
 
 
@@ -145,6 +168,8 @@ def coverage_lines(matrix: dict[str, Any]) -> list[tuple[str, str]]:
                             "paths the run didn't take can't be listed."))
         if c.get("agents_seen"):
             out.append(("info", "Agents seen in traces: " + ", ".join(c["agents_seen"])))
+    for text in c.get("dropped", []):
+        out.append(("fail" if c.get("fail_on_drop") else "warn", text))
     if c["named_never_reached"]:
         out.append(("warn", "Named steps never reached: " + ", ".join(c["named_never_reached"])))
     if c["tools"]:
@@ -161,29 +186,47 @@ def print_coverage(matrix: dict[str, Any], console: Console) -> None:
         console.print(Text(text, style=style[level]))
 
 
+def print_warnings(matrix: dict[str, Any], console: Console) -> None:
+    style = {"info": "", "warn": "yellow", "fail": "bold red"}
+    for level, text in warnings(matrix):
+        console.print(Text(("Warning: " if level == "warn" else "") + text, style=style[level]))
+
+
 def print_matrix(matrix: dict[str, Any], console: Console | None = None, all_cells: bool = False) -> None:
     console = console or Console()
     console.print(grid(matrix))
-    legend = "  ".join(f"[{STYLE[g]}]{g.symbol}[/] {g.label}" for g in Grade)
+    seen = {g for c in matrix["cells"] for g in _grades(c)}
+    legend = "  ".join(f"[{STYLE[g]}]{g.symbol}[/] {g.label}" for g in Grade
+                       if g != Grade.NOT_TRIGGERED or g in seen)
     console.print(legend)
     console.print(details(matrix, only_bad=not all_cells))
     if matrix.get("skipped"):
         console.print(f"[yellow]{len(matrix['skipped'])} cells skipped[/]: "
                       f"{matrix['skipped'][0]['reason']}")
     print_coverage(matrix, console)
+    print_warnings(matrix, console)
     console.print(summary_line(matrix))
 
 
 def markdown(matrix: dict[str, Any]) -> str:
     lines = [f"## agent-breakpoint: {matrix['scenario']} ({matrix['tier']})", "",
-             summary_line(matrix), "",
-             "| Grade | Cell | Runs | Why |", "| --- | --- | --- | --- |"]
+             summary_line(matrix), ""]
+    if notes := warnings(matrix):
+        lines += [f"- {'**Fails the build:** ' if level == 'fail' else ''}{text}" for level, text in notes]
+        lines.append("")
+    lines += ["| Grade | Cell | Runs | All pass again | Failure rate up to | Why |",
+              "| --- | --- | --- | --- | --- | --- |"]
     for c in sorted(matrix["cells"], key=lambda c: (-Grade(c["stats"]["worst"]).severity, c["key"])):
-        worst = Grade(c["stats"]["worst"])
-        dist = " ".join(f"{Grade(k).symbol}×{v}" for k, v in sorted(c["stats"]["distribution"].items()))
-        bad = next((t for t in c["trials"] if Grade(t["grade"]) == worst), c["trials"][0])
-        why = _why(bad)
-        lines.append(f"| {worst.label} | `{_cell_title(c)}` | {dist} | {why.replace('|', '/')} |")
+        st = c["stats"]
+        worst = Grade(st["worst"])
+        why = _why(_example(c, worst))
+        if c.get("oracle") == "NO_ORACLE":
+            why += " (NO_ORACLE)"
+        odds = (f"{st['pass_k']['estimate']:.0%} | {st['failure_upper']:.0%}"
+                if st["n"] and "pass_k" in st else "— | —")
+        lines.append(f"| {worst.label} | `{_cell_title(c)}` | {_dist(c)} | {odds} | {why.replace('|', '/')} |")
+    lines += ["", "*All pass again: the chance that as many runs in a row would all pass. Failure rate up to: "
+              "how often the cell could still fail, given how few runs were made.*"]
     if cov := coverage_lines(matrix):
         lines += ["", *(f"- {text}" for _, text in cov)]
     return "\n".join(lines) + "\n"
@@ -192,7 +235,7 @@ def markdown(matrix: dict[str, Any]) -> str:
 def junit(matrix: dict[str, Any], fail_on: list[str] | None = None) -> str:
     fail = {Grade.parse(g) for g in (fail_on or matrix.get("gate", {}).get("fail_on", []))}
     cases = []
-    failures = 0
+    failures = skipped = 0
     for c in matrix["cells"]:
         worst = Grade(c["stats"]["worst"])
         name = escape(_cell_title(c), {'"': "&quot;"})
@@ -202,16 +245,25 @@ def junit(matrix: dict[str, Any], fail_on: list[str] | None = None) -> str:
             bad = next(t for t in c["trials"] if Grade(t["grade"]) == worst)
             msg = escape("; ".join(bad["reasons"]), {'"': "&quot;"})
             body = f'<failure message="{worst.label}" type="{worst.value}">{msg}</failure>'
+        elif worst == Grade.NOT_TRIGGERED:
+            skipped += 1
+            msg = escape(c["trials"][0]["reasons"][0], {'"': "&quot;"})
+            body = f'<skipped message="Not triggered: {msg}"/>'
         cases.append(f'  <testcase classname="agent_breakpoint.{escape(matrix["scenario"])}" '
                      f'name="{name}" time="{sum(t["duration_s"] for t in c["trials"]):.3f}">{body}</testcase>')
-    if matrix.get("gate", {}).get("coverage_failed"):
+    for b in matrix.get("gate", {}).get("blockers", []):
         failures += 1
-        msg = escape("; ".join(t for level, t in coverage_lines(matrix) if level == "fail"), {'"': "&quot;"})
+        text = b["message"]
+        if b["kind"] == "coverage":
+            text = "; ".join([t for level, t in coverage_lines(matrix) if level == "fail"] or [text])
+        msg = escape(text, {'"': "&quot;"})
+        title = b["kind"].replace("_", " ").capitalize()
         cases.append(f'  <testcase classname="agent_breakpoint.{escape(matrix["scenario"])}" '
-                     f'name="coverage" time="0"><failure message="Low coverage" type="coverage">{msg}'
+                     f'name="{b["kind"]}" time="0"><failure message="{title}" type="{b["kind"]}">{msg}'
                      "</failure></testcase>")
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'
-            f'<testsuite name="agent-breakpoint" tests="{len(cases)}" failures="{failures}">\n'
+            f'<testsuite name="agent-breakpoint" tests="{len(cases)}" failures="{failures}" '
+            f'skipped="{skipped}">\n'
             + "\n".join(cases) + "\n</testsuite>\n")
 
 
@@ -224,7 +276,7 @@ def sarif(matrix: dict[str, Any], config_path: str = "agent-breakpoint.yaml") ->
     results = []
     for c in matrix["cells"]:
         worst = Grade(c["stats"]["worst"])
-        if worst == Grade.TOLERATED:
+        if worst in (Grade.TOLERATED, Grade.NOT_TRIGGERED):
             continue
         rule_id = "ABK/" + "+".join(c["fault_ids"])
         rules.setdefault(rule_id, {"id": rule_id, "name": rule_id.replace("/", "_"),
@@ -241,7 +293,7 @@ def sarif(matrix: dict[str, Any], config_path: str = "agent-breakpoint.yaml") ->
                            "replay": f"agent-breakpoint replay '{c['key']}'"},
         })
     return {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
-            "runs": [{"tool": {"driver": {"name": "agent-breakpoint", "version": "0.2.0",
+            "runs": [{"tool": {"driver": {"name": "agent-breakpoint", "version": __version__,
                                           "informationUri": "https://github.com/aashishravindran/agent-breakpoint",
                                           "rules": list(rules.values())}},
                       "results": results}]}
@@ -258,12 +310,47 @@ def diff(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
             out.append({"key": c["key"], "label": _cell_title(c), "before": None, "after": g.value,
                         "change": "new"})
         elif b != g:
+            if Grade.NOT_TRIGGERED in (b, g):
+                change = "untested" if g == Grade.NOT_TRIGGERED else "tested"
+            else:
+                change = "worse" if g.severity > b.severity else "better"
             out.append({"key": c["key"], "label": _cell_title(c), "before": b.value, "after": g.value,
-                        "change": "worse" if g.severity > b.severity else "better"})
+                        "change": change})
     gone = set(before) - {c["key"] for c in new["cells"]}
     out += [{"key": k, "label": k, "before": before[k].value, "after": None, "change": "removed"}
             for k in sorted(gone)]
     return out
+
+
+def coverage_drop(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """Steps an earlier matrix of the same scenario reached and this one doesn't. A step that is gone
+    from the agent's graph was removed on purpose; a framework with no steps left was not."""
+    before, after = (AgentGraph.from_json(m["graph"]["agent"]) if m.get("graph", {}).get("agent") else None
+                     for m in (old, new))
+    if before is None or after is None or old.get("scenario") != new.get("scenario"):
+        return []
+    now = {after.label(s): s.visits for s in after.steps if s.source != OBSERVED}
+    was = [s for s in before.steps if s.source != OBSERVED and s.visits]
+    out = []
+    lost = [before.label(s) for s in was if now.get(before.label(s), 1) == 0]
+    if lost:
+        out.append("Coverage dropped. Reached before, not now: " + ", ".join(lost))
+    kinds = {g.framework for g in after.graphs}
+    for name in dict.fromkeys(g.framework for g in before.graphs if g.framework not in kinds):
+        ids = {g.id for g in before.graphs if g.framework == name}
+        if any(s.graph in ids for s in was):
+            out.append(f"Coverage dropped. No {name} steps are seen any more; its adapter may not fit "
+                       f"version {after.frameworks.get(name) or 'installed now'}")
+    return out
+
+
+def apply_diff(old: dict[str, Any], new: dict[str, Any], fail_on_drop: bool) -> None:
+    """Add what got lost since ``old`` to the coverage section of ``new`` and, if asked, its gate."""
+    dropped = coverage_drop(old, new)
+    new["coverage"].update(dropped=dropped, fail_on_drop=fail_on_drop)
+    if dropped and fail_on_drop:
+        new["gate"]["blockers"].append({"kind": "coverage_drop", "message": "; ".join(dropped)})
+        new["gate"]["passed"] = False
 
 
 def to_json(matrix: dict[str, Any]) -> str:

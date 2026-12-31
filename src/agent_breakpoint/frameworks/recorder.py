@@ -44,6 +44,21 @@ class Recorder:
         """Something this version doesn't support; shown as a warning in every report."""
         self._emit("problem", {"framework": self.framework, "message": message})
 
+    def check(self, owner: Any, name: str, *params: str) -> None:
+        """Before wrapping ``owner.name``: is it still there, with the arguments our wrapper relies
+        on? A framework can change either without anything failing on its own."""
+        fn, label = getattr(owner, name, None), f"{getattr(owner, '__name__', owner)}.{name}"
+        if fn is None:
+            self.problem(f"{label} no longer exists, so some steps or state may be missing")
+            return
+        try:
+            known = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            return
+        gone = [p for p in params if p not in known]
+        if gone and not any(p.kind is p.VAR_KEYWORD for p in known.values()):
+            self.problem(f"{label} no longer takes {', '.join(gone)}, so some steps or state may be missing")
+
     def declare(self, name: str, steps: Iterable[str], links: Iterable[tuple[str, str, bool]],
                 tools: Iterable[str] = (), grows: bool = False) -> str:
         """Report a graph; returns its id. Building the same graph again reports nothing new.

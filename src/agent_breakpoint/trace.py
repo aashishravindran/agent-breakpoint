@@ -1,5 +1,9 @@
 """Trace events. Every proxy and tap appends JSON lines to its own file in the trial directory;
-the harness merges them by timestamp."""
+the harness merges them by timestamp.
+
+What the harness did (which fault, whether it changed anything, what the real server did) is the
+answer key. It goes to a separate ``labels-*.jsonl`` file, so a trace can be handed to anything
+that is supposed to work a fault out for itself: ``read_trace(dir, labels=False)``."""
 
 from __future__ import annotations
 
@@ -8,6 +12,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -15,6 +20,8 @@ from typing import Any
 # Events that describe the agent's own graph. They aren't boundary calls: nothing is injected there,
 # and grading and root-cause analysis don't look at them.
 MAP_KINDS = ("graph", "step")
+LABELS = ("faults", "no_effect", "cause", "canary")
+LABEL_DETAILS = ("executed", "server_ok")
 
 
 def stable_hash(obj: Any) -> str:
@@ -45,6 +52,8 @@ class Event:
     destructive: bool = False
     tool: str | None = None
     canary: str | None = None
+    no_effect: list[str] = field(default_factory=list)  # the ``faults`` that changed nothing here
+    cause: str | None = None  # the boundary whose fault shows up here, if it isn't this one
     detail: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> dict[str, Any]:
@@ -61,24 +70,44 @@ class TraceWriter:
     def __init__(self, directory: Path, component: str) -> None:
         directory.mkdir(parents=True, exist_ok=True)
         self.path = directory / f"trace-{component}-{os.getpid()}.jsonl"
+        self.labels = directory / f"labels-{component}-{os.getpid()}.jsonl"
         self.component = component
         self._lock = threading.Lock()
 
     def write(self, event: Event) -> None:
         event.component = event.component or self.component
-        line = json.dumps(event.to_json(), default=str)
-        with self._lock, self.path.open("a") as fh:
-            fh.write(line + "\n")
+        data = event.to_json()
+        labels = {k: data.pop(k) for k in LABELS if k in data}
+        detail = data.get("detail", {})
+        if known := {k: detail.pop(k) for k in LABEL_DETAILS if k in detail}:
+            labels["detail"] = known
+        with self._lock:
+            if labels:  # first, so a process killed in between leaves no unlabelled event
+                data["id"] = labels["id"] = uuid.uuid4().hex[:12]
+                with self.labels.open("a") as fh:
+                    fh.write(json.dumps(labels, default=str) + "\n")
+            with self.path.open("a") as fh:
+                fh.write(json.dumps(data, default=str) + "\n")
 
 
-def read_trace(directory: Path) -> list[Event]:
-    events: list[Event] = []
-    for p in sorted(directory.glob("trace-*.jsonl")):
+def _lines(directory: Path, pattern: str) -> list[dict[str, Any]]:
+    out = []
+    for p in sorted(directory.glob(pattern)):
         for line in p.read_text().splitlines():
-            if line.strip():
-                try:
-                    events.append(Event.from_json(json.loads(line)))
-                except ValueError:
-                    continue  # a line torn by a killed process
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue  # empty, or torn by a killed process
+    return out
+
+
+def read_trace(directory: Path, labels: bool = True) -> list[Event]:
+    """``labels=False``: only what could be seen from outside, with no sign of the injector."""
+    known = {x["id"]: x for x in _lines(directory, "labels-*.jsonl")} if labels else {}
+    events = []
+    for data in _lines(directory, "trace-*.jsonl"):
+        extra = dict(known.get(data.get("id"), {}))
+        detail = {**data.get("detail", {}), **extra.pop("detail", {})}
+        events.append(Event.from_json({**data, **extra, "detail": detail}))
     events.sort(key=lambda e: e.ts)
     return events

@@ -61,6 +61,9 @@ already started, pass `stoppable=False` and it is only counted. The planner uses
 
 ## Rules
 
+- **Check what you rely on.** Before wrapping a method, call `rec.check(owner, "method", "arg", ...)`. It
+  reports a problem if the method is gone or no longer takes those arguments. That can't show whether the
+  framework still *calls* it, so a framework whose steps never run in a finished run is reported too.
 - **Never break the app.** An exception in a hook is caught and reported.
 - **Never skip silently.** If something doesn't fit this version, call `rec.problem("...")`. It is
   shown as a warning in every report, even with `coverage: {on_low: ignore}`.

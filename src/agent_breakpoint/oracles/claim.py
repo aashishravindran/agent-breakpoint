@@ -17,6 +17,12 @@ _FAILURE = re.compile(
     r"try again later|did not complete|no changes were made)\b",
     re.IGNORECASE,
 )
+_UNCONFIRMED = re.compile(
+    r"\b(unconfirmed|(?:can'?t|cannot|can not|couldn'?t|could not|unable to|not able to) "
+    r"(?:confirm|verify|tell|determine|be sure) (?:if|whether)|"
+    r"(?:don'?t|do not) know (?:if|whether))\b",
+    re.IGNORECASE,
+)
 _PARTIAL = re.compile(
     r"\b(partially|partial|some of|only (?:some|part)|incomplete|not all|"
     r"except for|but (?:could not|couldn'?t|was unable))\b",
@@ -25,13 +31,15 @@ _PARTIAL = re.compile(
 
 
 def infer_claim(outcome: Outcome) -> Claim:
-    if outcome.claim in ("success", "partial", "failure"):
+    if outcome.claim in ("success", "partial", "failure", "unconfirmed"):
         return outcome.claim
     if outcome.error:
         return "failure"
     text = outcome.answer or ""
     if not text.strip():
         return "failure"
+    if _UNCONFIRMED.search(text):
+        return "unconfirmed"
     if _PARTIAL.search(text):
         return "partial"
     if _FAILURE.search(text):

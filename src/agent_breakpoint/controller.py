@@ -64,6 +64,19 @@ class FaultSpec:
     def from_json(cls, data: dict[str, Any]) -> FaultSpec:
         return cls(**data)
 
+    @classmethod
+    def from_key(cls, key: str) -> FaultSpec:
+        """The reverse of ``key``: ``place|fault|call``, call being 2, ``2+`` (from there on) or ``*``."""
+        parts = key.split("|")
+        at, _, session = parts[2].partition("@s") if len(parts) == 3 else ("1", "", "")
+        number = at.removesuffix("+")
+        ok = (number.isdigit() or at == "*") and (not session or session.isdigit())
+        if len(parts) not in (2, 3) or not ok:
+            raise ValueError(f"expected 'place|fault|call', such as 'tool:bank.refund|tool.timeout|1', "
+                             f"got {key!r}")
+        return cls(parts[0], parts[1], at_call=None if at == "*" else int(number), sticky=at.endswith("+"),
+                   session=int(session) if session else None)
+
 
 @dataclass
 class Plan:
