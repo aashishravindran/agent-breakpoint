@@ -21,6 +21,7 @@ It is a development tool. Don't point it at production.
 
 [Install](#install) ·
 [Tutorial](#tutorial-find-a-silent-bug-in-five-minutes) ·
+[Test specific faults](#just-want-to-test-specific-faults) ·
 [Set it up for your agent](#set-it-up-for-your-agent) ·
 [How it works](#how-it-works) ·
 [Grades](#grades) ·
@@ -170,6 +171,40 @@ agent-breakpoint replay 'state:checkpointer.read|state.stale_read|1'   # run tha
 agent-breakpoint quick --cells 'step:rest*'                            # break the rest step itself
 agent-breakpoint scenarios                                             # draft a scenario for `train`
 ```
+
+## Just want to test specific faults?
+
+You don't need to write any checks. Give the agent one request and name the faults:
+
+```yaml
+# agent-breakpoint.yaml
+entrypoint: my_app.agent:answer        # the function that starts your agent
+args: {question: "{prompt}"}
+answer: result.text                    # where the answer is in what it returns
+
+models:                                # needed for model faults
+  - {name: openai, provider: openai, upstream: "https://api.openai.com", env: [OPENAI_BASE_URL], env_suffix: /v1}
+mcp_config: {path: .mcp.json, env: AGENT_MCP_CONFIG}     # needed for MCP tool faults
+
+scenarios:
+  - name: smoke
+    task: {prompt: "Refund order 1001"}
+```
+
+```bash
+agent-breakpoint faults                                                # every fault you can name
+agent-breakpoint quick --all --cells '*model.rate_limit*,*tool.timeout*'
+```
+
+It runs your agent normally, then three times with each fault, at the five models and tools it uses most
+(change `runs` and `busiest` under `tiers`). A fault is only tested if the request makes the agent use
+that model or tool. Leave out `--cells` to try every fault that fits. Tools are really called unless you
+set `mock_tools: true`.
+
+**What a pass means here.** This finds crashes, hangs and repeated destructive calls. It can't tell when
+the agent says "done" but the work is missing or wrong, so T only means "it said it worked", and the
+report warns you. To catch that too, [add a check](#set-it-up-for-your-agent). A failure the agent
+reports (L) doesn't fail the build unless you add `--fail-on failed_loudly,failed_silently,unsafe`.
 
 ## Set it up for your agent
 
